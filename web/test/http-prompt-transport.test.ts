@@ -702,6 +702,69 @@ function nativeFrame(id: number, text: string, epoch = 'native-epoch', promptId 
     Meta: { EventCursor: { SessionId: sid, PromptId: promptId, EventId: String(id), EventEpoch: epoch, EventType: 'session_update' } },
     Params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } } };
 }
+
+it.each([
+  ['Prompt', 'agent_message_chunk'], ['Events', 'agent_message_chunk'],
+  ['Prompt', 'agent_thought_chunk'], ['Events', 'agent_thought_chunk'],
+] as const)('renders each native chunk once when %s arrives first for %s and Events omits promptId', async (first, kind) => {
+  const f = fixture();
+  const { session, subscription } = await opened(f);
+  const accepted = await session.submitPrompt(question);
+  const prompt = f.http[0]!;
+  const chunk = (id: number, text: string) => {
+    const frame = nativeFrame(id, text);
+    frame.body.Params.update.sessionUpdate = kind;
+    return frame;
+  };
+  prompt.line(chunk(10, 'start'));
+  await expect.poll(() => f.sse.length).toBe(2);
+  await expect.poll(() => subscription.events.some(event => event.id === 10)).toBe(true);
+  const remote = (id: number, text: string) => f.sse[1]!.event({
+    v: 1, type: 'session_update', id, data: chunk(id, text).body.Params,
+  });
+
+  if (first === 'Prompt') {
+    prompt.line(chunk(12, 'repeat'));
+    await expect.poll(() => subscription.events.some(event => event.id === 12)).toBe(true);
+    remote(11, 'repeat'); // A higher ID was already rendered, but this ID has not been seen.
+    remote(12, 'repeat');
+  } else {
+    remote(11, 'repeat');
+    remote(12, 'repeat');
+    await expect.poll(() => subscription.events.some(event => event.id === 12)).toBe(true);
+    prompt.line(chunk(11, 'repeat'));
+    prompt.line(chunk(12, 'repeat'));
+  }
+  prompt.line(done); prompt.close();
+  assertOwn(await terminal(subscription.events, accepted.promptId), accepted.promptId);
+  remote(13, 'end');
+  await expect.poll(() => subscription.events.some(event => event.id === 13)).toBe(true);
+
+  const ids = subscription.events.filter(event => event.type === 'session_update').map(event => event.id);
+  expect(ids).toEqual(first === 'Prompt' ? [10, 12, 11, 13] : [10, 11, 12, 13]);
+  assertSingleHttp(f);
+  expect(f.cancels()).toHaveLength(0);
+});
+
+it('delivers reused native IDs in a new epoch to each attached reader', async () => {
+  const f = fixture();
+  const { client, session, subscription } = await opened(f);
+  const observer = subscribe(await DaemonSessionClient.loadStandalone(client, sid));
+  await bounded(observer.connected, 'second reader');
+  const readers = [subscription, observer];
+  for (const epoch of ['first', 'second']) {
+    const accepted = await session.submitPrompt(question);
+    const prompt = f.http.at(-1)!;
+    prompt.line(nativeFrame(7, epoch, epoch, `prompt-${epoch}`));
+    prompt.line(done); prompt.close();
+    await Promise.all(readers.map(reader => terminal(reader.events, accepted.promptId)));
+  }
+  for (const reader of readers) {
+    const updates = reader.events.filter(event => event.type === 'session_update');
+    expect(updates.map(event => [event.id, event._meta?.eventEpoch])).toEqual([[7, 'first'], [7, 'second']]);
+  }
+});
+
 it('restores through one Prompt, waits for its native cursor and renders the first frame exactly once', async () => {
   const recovery = vi.fn();
   const f = fixture({ recovery, events: attempt => attempt === 1 ? Response.json({ code: 'DAEMON_SESSION_NOT_FOUND' }, { status: 502 }) : undefined });

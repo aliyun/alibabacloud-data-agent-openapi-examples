@@ -29,6 +29,45 @@ const MAX_PENDING_FRAME_BYTES = 4 * 1024 * 1024;
 const SUBSCRIPTION_RECOVERY_CODES = new Set(['INSTANCE_NOT_FOUND', 'RUNTIME_NOT_READY', 'DAEMON_STREAM_CONTRACT_INVALID']);
 const MAX_EVENT_RECONNECTS = 8;
 
+type EventIdRange = { first: number; last: number };
+
+/** Prompt and Events can deliver the same reply chunk, including Events frames without a promptId. */
+function firstReplyChunk(event: DaemonEvent, epoch: string | undefined, delivered: Map<string, EventIdRange[]>): boolean {
+  const id = event.id;
+  if (epoch === undefined || id === undefined || event.type !== 'session_update') return true;
+  const { update } = event.data as { update?: { sessionUpdate?: string } };
+  if (update?.sessionUpdate !== 'agent_message_chunk' && update?.sessionUpdate !== 'agent_thought_chunk') return true;
+
+  const ranges = delivered.get(epoch);
+  if (!ranges) {
+    delivered.set(epoch, [{ first: id, last: id }]);
+    return true;
+  }
+  // Store consecutive IDs as a single range. Either stream can arrive first or fill a gap later.
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (ranges[mid]!.last < id) low = mid + 1;
+    else high = mid;
+  }
+  const next = ranges[low];
+  if (next && next.first <= id) return false;
+  const previous = ranges[low - 1];
+  if (previous && previous.last === id - 1) {
+    previous.last = id;
+    if (next && next.first === id + 1) {
+      previous.last = next.last;
+      ranges.splice(low, 1);
+    }
+  } else if (next && next.first === id + 1) {
+    next.first = id;
+  } else {
+    ranges.splice(low, 0, { first: id, last: id });
+  }
+  return true;
+}
+
 /** Interruptible bounded reconnect delay; never delays or retries the owned Prompt. */
 function reconnectDelay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
@@ -221,6 +260,7 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
     if (options?.lastEventId === undefined) state.cursor = undefined;
     else state.cursor = Math.max(state.cursor ?? 0, options.lastEventId);
     const subscriber = Symbol('Events subscriber');
+    const delivered = new Map<string, EventIdRange[]>();
     state.subscribers.add(subscriber);
     const closing = new AbortController();
     const signal = AbortSignal.any([closing.signal, disposal.signal, ...(options?.signal ? [options.signal] : [])]);
@@ -283,7 +323,7 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
             }
             options?.onEpoch?.(queued.cursor.eventEpoch);
           }
-          yield frame.event;
+          if (firstReplyChunk(frame.event, queued.cursor?.eventEpoch, delivered)) yield frame.event;
           queued.readers.set(subscriber, frame.sequence + 1);
           // Retain only data not yet applied by a currently attached reader.
           const readers = [...state.subscribers].map(reader => queued.readers.get(reader) ?? 0);
@@ -378,7 +418,7 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
         // Proxy-owned receipt markers from an older server are not this browser's HTTP result.
         if (event._meta?.source === 'workbench_prompt_result') continue;
         if (event.id !== undefined) state.cursor = Math.max(state.cursor ?? 0, event.id);
-        yield event;
+        if (firstReplyChunk(event, state.epoch, delivered)) yield event;
       }
     } finally {
       closing.abort(); state.listeners.delete(listener); state.subscribers.delete(subscriber);

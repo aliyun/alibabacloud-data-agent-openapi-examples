@@ -55,6 +55,8 @@ Run `npm start -- java`, `npm start -- python`, or `npm start -- node`. The back
 
 The UI uses the actual `sessionId` returned by OpenAPI. Creating a session and sending a prompt updates the URL to `/session/{sessionId}` without a hash. Reloading, sharing, and browser back/forward restore the selected session. Permission and question cards send replies upstream to continue the task.
 
+When Prompt and Events deliver the same reply or reasoning chunk, the UI displays it once using its native event identity. Identical text from distinct events is preserved.
+
 Use Session Settings in the sidebar to save defaults for new sessions, including the instance CU. The composer shows the locally recorded creation options for each session; unknown historic configurations are not inferred from new defaults. Existing session options are read-only.
 
 Cloud history is reloaded when opening a session. In LIVE mode, renaming, archiving/restoring, and deleting sessions call the corresponding OpenAPI Actions; the target region must provide and authorize them. The backend does not keep a session registry or local history journal. Some UI and usage features require additional upstream capabilities. Save important results separately.
