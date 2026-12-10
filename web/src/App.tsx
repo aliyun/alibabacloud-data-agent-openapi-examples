@@ -338,6 +338,7 @@ export function OpenApiSessionCreation({ children, theme = 'dark', onThemeChange
       return { ...resolveCreationOptions(options, preferences, initial), agentName };
     }, {
       onRecoveryRequired: requestRecovery,
+      retryEarlyPrompt: true,
       onDiscovered: (sid, agent) => saveSessionAgent(baseUrl, sid, agent),
       agentName: sid => sid ? readSessionAgent(baseUrl, sid) ?? readSelectedAgent(baseUrl) : readSelectedAgent(baseUrl),
       defaults: async () => {

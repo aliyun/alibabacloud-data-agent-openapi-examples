@@ -30,7 +30,10 @@ export function SessionEventRecovery() {
           signal.throwIfAborted();
           try { await actions.reloadSession(signal); return; }
           catch (cause) {
-            if (signal.aborted || attempt === 2 || !/INSTANCE_OPERATION_IN_PROGRESS|INSTANCE_RECLAIMING/.test(String(cause))) throw cause;
+            const status = (cause as { status?: number } | undefined)?.status;
+            const transient = status === 502 || status === 503 || status === 504 || cause instanceof TypeError
+              || /INSTANCE_OPERATION_IN_PROGRESS|INSTANCE_RECLAIMING|NoHttpResponseException|Premature end of chunk|ECONNRESET/i.test(String(cause));
+            if (signal.aborted || attempt === 2 || !transient) throw cause;
             await new Promise<void>(resolve => {
               const finish = () => { clearTimeout(timer); signal.removeEventListener('abort', finish); resolve(); };
               const timer = setTimeout(finish, 1000 * (attempt + 1));

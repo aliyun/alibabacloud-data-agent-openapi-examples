@@ -71,7 +71,7 @@ function byteStream(signal?: AbortSignal | null) {
 }
 type ByteStream = ReturnType<typeof byteStream>;
 
-function fixture(options: { recovery?: (sid: string, automatic: boolean) => void; transport?: 'http-stream' | 'daemon'; capabilityStatus?: number; capabilityBody?: unknown; capabilityError?: Error;
+function fixture(options: { recovery?: (sid: string, automatic: boolean) => void; retryEarlyPrompt?: boolean; transport?: 'http-stream' | 'daemon'; capabilityStatus?: number; capabilityBody?: unknown; capabilityError?: Error;
   http?: (signal?: AbortSignal | null) => Response | Promise<Response>; events?: (attempt: number) => Response | undefined; initialEpoch?: string; } = {}) {
   const requests: Array<{ path: string; method: string; body: unknown; signal?: AbortSignal | null; headers: Headers }> = [];
   const http: ByteStream[] = [];
@@ -112,7 +112,7 @@ function fixture(options: { recovery?: (sid: string, automatic: boolean) => void
   });
   function browser() {
     const client = new DaemonClient({ baseUrl: `${base}/d` });
-    const restore = installOpenApiSessionCreation(client, `${base}/d`, undefined, { onRecoveryRequired: options.recovery });
+    const restore = installOpenApiSessionCreation(client, `${base}/d`, undefined, { onRecoveryRequired: options.recovery, retryEarlyPrompt: options.retryEarlyPrompt });
     cleanups.push(() => { restore(); client.dispose(); });
     return { client, restore };
   }
@@ -763,6 +763,137 @@ it('delivers reused native IDs in a new epoch to each attached reader', async ()
     const updates = reader.events.filter(event => event.type === 'session_update');
     expect(updates.map(event => [event.id, event._meta?.eventEpoch])).toEqual([[7, 'first'], [7, 'second']]);
   }
+});
+
+it('retries reading the same native Prompt after a dropped stream and a transient Events 503', async () => {
+  const f = fixture({ events: attempt => attempt === 1 ? new Response(null, { status: 503 }) : undefined });
+  const { client } = f.browser();
+  const result = client.prompt(sid, question);
+  void result.catch(() => {});
+  await expect.poll(() => f.http.length).toBe(1);
+  f.http[0]!.line(nativeFrame(7, '首段'));
+  f.http[0]!.line(nativeFrame(9, '第二段'));
+  f.http[0]!.line({ type: 'error', error: { kind: 'transport', message: 'Premature end of chunk coded message body' } });
+  f.http[0]!.close();
+  await expect.poll(() => f.sse.length).toBe(1);
+  const connections = f.requests.filter(request => request.path.endsWith('/events'));
+  expect(connections).toHaveLength(2);
+  for (const get of connections) {
+    expect(get.headers.get('last-event-id')).toBe('9');
+    expect(get.headers.get('x-qwen-event-epoch')).toBe('native-epoch');
+  }
+  f.sse[0]!.event({ v: 1, id: 10, type: 'turn_complete',
+    data: { sessionId: sid, promptId: 'other-prompt', stopReason: 'cancelled' } });
+  f.sse[0]!.event({ v: 1, id: 11, type: 'turn_complete',
+    data: { sessionId: sid, promptId: 'native-prompt', stopReason: 'end_turn' } });
+  expect(await bounded(result, 'recover original prompt')).toEqual({ stopReason: 'end_turn' });
+  assertSingleHttp(f);
+});
+
+it.each([
+  { kind: 'rpc_error', upstreamStatus: 503, errorCode: 'ServiceUnavailable', message: 'NoHttpResponseException' },
+  { kind: 'stream_break', message: 'stream ended after the heartbeat' },
+])('reconnects Events before reloading history on an early POP interruption', async error => {
+  const recovery = vi.fn(() => {
+    expect(f.requests.some(request => request.path.endsWith('/events'))).toBe(true);
+  });
+  const f = fixture({ recovery, http: () => new Response(`${JSON.stringify({ type: 'error', error })}\n`,
+    { headers: { 'content-type': 'application/x-ndjson' } }) });
+  const { client } = f.browser();
+  await expect(client.prompt(sid, question)).rejects.toThrow('连接已中断，正在恢复会话。原提问可能已执行');
+  expect(recovery).toHaveBeenCalledExactlyOnceWith(sid, true);
+  expect(f.sse).toHaveLength(1);
+  expect(f.requests.find(request => request.path.endsWith('/events'))?.headers.has('last-event-id')).toBe(false);
+  assertSingleHttp(f);
+});
+
+it('reconnects Events after a pre-header gateway error and keeps the raw error out of the WebShell outcome', async () => {
+  const recovery = vi.fn();
+  const f = fixture({ recovery, http: () => Response.json({ error: 'NoHttpResponseException' }, { status: 503 }) });
+  const { client } = f.browser();
+  const result = await client.prompt(sid, question).catch((error: Error) => error);
+  expect(result).toMatchObject({ message: '连接已中断，正在恢复会话。原提问可能已执行，请从会话历史核对结果。' });
+  expect(f.sse).toHaveLength(1);
+  expect(recovery).toHaveBeenCalledExactlyOnceWith(sid, true);
+  assertSingleHttp(f);
+});
+
+it.each(['503 before headers', 'EOF after heartbeat'])('the Workbench retries one early %s after reconnecting Events', async failure => {
+  let attempt = 0;
+  const f = fixture({ recovery: vi.fn(), retryEarlyPrompt: true, http: () => {
+    if (++attempt === 2) return new Response(`${JSON.stringify(done)}\n`, { headers: { 'content-type': 'application/x-ndjson' } });
+    return failure === '503 before headers' ? Response.json({ error: 'NoHttpResponseException' }, { status: 503 })
+      : new Response('{"type":"hb"}\n', { headers: { 'content-type': 'application/x-ndjson' } });
+  } });
+  const { client } = f.browser();
+  expect(await bounded(client.prompt(sid, question), 'one automatic replay')).toEqual({ stopReason: 'end_turn' });
+  expect(f.requests.filter(request => request.path === promptPath || request.path.endsWith('/events')).map(request => request.method))
+    .toEqual(['POST', 'GET', 'POST']);
+  expect(f.prompts().map(request => request.body)).toEqual([{ text: question.prompt[0]!.text }, { text: question.prompt[0]!.text }]);
+  expect(f.cancels()).toHaveLength(0);
+});
+
+it('the Workbench stops after a second 503 and restores history once', async () => {
+  const recovery = vi.fn();
+  const f = fixture({ recovery, retryEarlyPrompt: true, http: () => Response.json({ error: 'ServiceUnavailable' }, { status: 503 }) });
+  const { client } = f.browser();
+  await expect(client.prompt(sid, question)).rejects.toThrow('原提问可能已执行');
+  expect(f.prompts()).toHaveLength(2);
+  expect(recovery).toHaveBeenCalledExactlyOnceWith(sid, true);
+});
+
+it('the Workbench skips resubmission when Events has already observed prompt activity', async () => {
+  const recovery = vi.fn();
+  const event = { v: 1, id: 7, type: 'session_update', promptId: 'running-prompt', data: { sessionId: sid } };
+  const f = fixture({ recovery, retryEarlyPrompt: true,
+    http: () => Response.json({ error: 'ServiceUnavailable' }, { status: 503 }),
+    events: () => new Response(`event: session_update\ndata: ${JSON.stringify(event)}\n\n`, { headers: { 'content-type': 'text/event-stream' } }) });
+  const { client } = f.browser();
+  await expect(client.prompt(sid, question)).rejects.toThrow('原提问可能已执行');
+  expect(recovery).toHaveBeenCalledExactlyOnceWith(sid, true);
+  assertSingleHttp(f);
+});
+
+it('does not resubmit a prompt after the user sends Cancel during the reconnect', async () => {
+  const recovery = vi.fn();
+  const f = fixture({ recovery, retryEarlyPrompt: true, http: () => Response.json({ error: 'ServiceUnavailable' }, { status: 503 }) });
+  const { client } = f.browser();
+  const result = client.prompt(sid, question);
+  const rejected = expect(result).rejects.toThrow('原提问可能已执行');
+  await expect.poll(() => f.sse.length).toBe(1);
+  await client.cancel(sid);
+  await rejected;
+  expect(f.cancels()).toHaveLength(1);
+  assertSingleHttp(f);
+});
+
+it('keeps a rejected retry out of the WebShell transport error and restores history', async () => {
+  const recovery = vi.fn();
+  let attempt = 0;
+  const f = fixture({ recovery, retryEarlyPrompt: true, http: () => ++attempt === 1
+    ? Response.json({ error: 'ServiceUnavailable' }, { status: 503 })
+    : new Response('{"type":"error","error":{"kind":"concurrent_rejected","message":"session occupied"}}\n',
+      { headers: { 'content-type': 'application/x-ndjson' } }) });
+  const { client } = f.browser();
+  await expect(client.prompt(sid, question)).rejects.toThrow('原提问可能已执行');
+  expect(f.prompts()).toHaveLength(2);
+  expect(f.sse).toHaveLength(1);
+  expect(recovery).toHaveBeenCalledExactlyOnceWith(sid, true);
+});
+
+it('falls back to history if the original runtime epoch cannot be verified', async () => {
+  const recovery = vi.fn();
+  const f = fixture({ recovery, events: () => new Response('event: stream_open\ndata: {"v":1,"type":"stream_open","data":{}}\n\n',
+    { headers: { 'content-type': 'text/event-stream', 'X-Qwen-Event-Epoch': 'different-epoch' } }) });
+  const { client } = f.browser();
+  const result = client.prompt(sid, question);
+  void result.catch(() => {});
+  await expect.poll(() => f.http.length).toBe(1);
+  f.http[0]!.line(nativeFrame(7, '首段'));
+  f.http[0]!.close();
+  await expect(result).rejects.toThrow('原提问可能已执行');
+  expect(recovery).toHaveBeenCalledExactlyOnceWith(sid, true);
+  assertSingleHttp(f);
 });
 
 it('restores through one Prompt, waits for its native cursor and renders the first frame exactly once', async () => {

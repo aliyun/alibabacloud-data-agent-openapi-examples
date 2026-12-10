@@ -73,7 +73,7 @@ export interface SessionDefaults { agentName: string; model?: string; approvalMo
 
 export function installOpenApiSessionCreation(client: DaemonClient, baseUrl: string,
   configure?: (options: OpenApiCreateOptions) => Promise<OpenApiCreateOptions>,
-  hooks?: { onCreated?: (options: OpenApiCreateOptions, session: DaemonStandaloneSession) => void; onCreateError?: (error: Error) => void; defaults?: () => Promise<SessionDefaults>; agentName?: (sessionId?: string) => string | undefined | Promise<string | undefined>; onDiscovered?: (sid: string, agent: string) => void; onRecoveryRequired?: (sid: string, automatic: boolean) => void },
+  hooks?: { onCreated?: (options: OpenApiCreateOptions, session: DaemonStandaloneSession) => void; onCreateError?: (error: Error) => void; defaults?: () => Promise<SessionDefaults>; agentName?: (sessionId?: string) => string | undefined | Promise<string | undefined>; onDiscovered?: (sid: string, agent: string) => void; onRecoveryRequired?: (sid: string, automatic: boolean) => void; retryEarlyPrompt?: boolean },
   fetcher: typeof fetch = (...args) => fetch(...args)): () => void {
   // Reject before changing client methods or the shared SDK factory shim.
   if (installedClients.has(client)) throw new Error('OpenAPI session adapter is already installed on this client');
@@ -145,7 +145,7 @@ export function installOpenApiSessionCreation(client: DaemonClient, baseUrl: str
     if (value.promptTransport !== 'http-stream' && value.promptTransport !== 'daemon') throw new Error('后端未声明 Prompt 协议，请同步更新前后端。');
     return value.promptTransport;
   })();
-  const http = installHttpPromptTransport(client, baseUrl, readTransport, hooks?.onRecoveryRequired, fetcher);
+  const http = installHttpPromptTransport(client, baseUrl, readTransport, hooks?.onRecoveryRequired, fetcher, hooks?.retryEarlyPrompt);
   decorators.set(client, http.decorate);
   if (hooks?.defaults) client.getStandaloneSessionOptions = async () => {
     const result = await originalOptions.call(client);
