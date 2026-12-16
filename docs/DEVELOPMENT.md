@@ -6,9 +6,9 @@
 
 | 目录 | 内容 | DataWorks SDK |
 |---|---|---|
-| `server-node/` | Fastify 后端 | Node.js SDK `10.0.0` |
-| `server-python/` | FastAPI 后端 | Python SDK `10.0.0` |
-| `server-java/` | Spring Boot 后端 | Java 异步 SDK `10.0.0` |
+| `server-node/` | Fastify 后端 | Node.js SDK `10.3.0` |
+| `server-python/` | FastAPI 后端 | Python SDK `10.3.0` |
+| `server-java/` | Spring Boot 后端 | Java 异步 SDK `10.0.3` |
 | `web/` | 统一网页 | — |
 | `shared/` | TypeScript 协议与解析 | — |
 | `scripts/` | 启动、测试与公开导出工具 | — |
@@ -82,7 +82,7 @@ node scripts/e2e/soak.mjs --region cn-shanghai-finance-1 --idle-seconds 0,15,45,
 
 ## 文件变更与远端目录
 
-Web Shell 使用官方 `@qwen-code/web-shell@0.27.1`，已包含上游 [#15070](https://github.com/QwenLM/qwen-code/pull/15070) 的无工作区 diff 展示修复。修改依赖声明后应执行 `npm ci` 并重启本地前端，避免仍加载旧安装产物或 Vite 缓存。
+Web Shell 使用官方 `@qwen-code/web-shell@0.30.3`，已包含上游 [#15070](https://github.com/QwenLM/qwen-code/pull/15070) 的无工作区 diff 展示修复。修改依赖声明后应执行 `npm ci` 并重启本地前端，避免仍加载旧安装产物或 Vite 缓存。
 
 验证后端同源托管的生产页面时，使用 `VITE_API_BASE= npm run build`，防止本地 `.env` 中的开发 API 地址被写入构建产物。
 

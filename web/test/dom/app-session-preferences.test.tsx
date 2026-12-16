@@ -497,3 +497,55 @@ describe('App new-session settings', () => {
   });
 
 });
+
+it('uses the active session for model changes without writing new-session preferences', async () => {
+  const writes: unknown[] = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/openapi/session-options')) return Response.json({ ...environment, runtimeConfig: true });
+    if (url.endsWith('/openapi/models')) return Response.json({ models: [{ modelId: 'next' }] });
+    if (url.endsWith('/openapi/sessions/existing/config')) {
+      if (init?.method === 'POST') {
+        writes.push(JSON.parse(String(init.body)));
+        return Response.json({ modelId: 'next(openai)' });
+      }
+      return Response.json({ modelId: 'old' });
+    }
+    throw new Error('unexpected path');
+  });
+  render(<OpenApiSessionCreation sessionId="existing" fetcher={fetcher}><SessionSettingsButton /></OpenApiSessionCreation>);
+  fireEvent.click(await screen.findByRole('button', { name: '会话设置' }));
+  fireEvent.click(await screen.findByRole('button', { name: '当前会话' }));
+  const model = await screen.findByLabelText<HTMLSelectElement>('当前模型');
+  expect(model.value).toBe('old');
+  expect(screen.queryByRole('button', { name: '恢复环境默认值' })).toBeNull();
+  fireEvent.change(model, { target: { value: 'next' } });
+  await waitFor(() => expect(model.value).toBe('next'));
+  expect(writes).toEqual([{ modelId: 'next' }]);
+  expect(creates).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: '会话默认值' }));
+  expect(screen.getByLabelText<HTMLInputElement>('新会话模型').value).not.toBe('next');
+});
+
+it('keeps denied session changes visible without retrying or modifying defaults', async () => {
+  let writes = 0;
+  const fetcher = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/openapi/session-options')) return Response.json({ ...environment, runtimeConfig: true });
+    if (url.endsWith('/openapi/models')) return Response.json({ models: [] });
+    if (init?.method === 'POST') {
+      writes++;
+      return Response.json({ error: 'NoPermission', requestId: 'test' }, { status: 403 });
+    }
+    return Response.json({ mode: 'default' });
+  };
+  render(<OpenApiSessionCreation sessionId="existing" fetcher={fetcher}><SessionSettingsButton /></OpenApiSessionCreation>);
+  fireEvent.click(await screen.findByRole('button', { name: '会话设置' }));
+  fireEvent.click(await screen.findByRole('button', { name: '当前会话' }));
+  const mode = await screen.findByLabelText<HTMLSelectElement>('当前审批模式');
+  fireEvent.change(mode, { target: { value: 'plan' } });
+  await screen.findByText(/dataworks:SetAgentSessionConfig/);
+  expect(writes).toBe(1);
+  expect(mode.value).toBe('default');
+  expect(creates).toHaveLength(0);
+});

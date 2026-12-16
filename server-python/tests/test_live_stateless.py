@@ -186,7 +186,7 @@ async def test_live_same_sid_concurrent_http_prompts_are_admitted_only_by_upstre
     finish = asyncio.Event()
     calls = []
 
-    async def frames(ctx, sid, text, pop_ids):
+    async def frames(ctx, sid, text, pop_ids, followup=None):
         calls.append((sid, text))
         if len(calls) == 2:
             both_started.set()
@@ -309,7 +309,7 @@ def test_http_prompt_flushes_headers_before_first_frame_and_disconnect_does_not_
     closed = threading.Event()
     calls = []
 
-    async def blocked_frames(ctx, sid, text, pop_ids):
+    async def blocked_frames(ctx, sid, text, pop_ids, followup=None):
         calls.append((sid, text))
         entered.set()
         try:
@@ -352,7 +352,7 @@ async def test_http_prompt_preterminal_eof_is_unknown_not_success(live_app, monk
     app, pop = live_app
     calls = []
 
-    async def frames(ctx, sid, text, pop_ids):
+    async def frames(ctx, sid, text, pop_ids, followup=None):
         calls.append(sid)
         yield {"RequestId": "own-rid", "Method": "session/update", "Params": {"sessionId": sid,
             "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial"}}}}
@@ -389,3 +389,20 @@ def test_live_history_and_permission_work_on_a_fresh_app_without_admission(monke
         assert http.post("/d/session/Remote-ID/permission/p", json={"outcome": {"outcome": "selected", "optionId": "allow"}}).status_code == 200
     assert reads == ["Remote-ID"] * 2
     assert replies == [("Remote-ID", "p")] * 2
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_prompt_forwards_boolean_followup(live_app, monkeypatch, value):
+    app, _ = live_app
+    calls = []
+
+    async def frames(ctx, sid, text, pop_ids, followup):
+        calls.append(followup)
+        yield {"RequestId": "test", "Result": {"stopReason": "end_turn"}}
+
+    monkeypatch.setattr(main, "live_prompt_frames", frames)
+    http = TestClient(app)
+    assert http.post("/api/sessions/test/prompt", json={"text": "hi", "enableFollowupSuggestions": value}).status_code == 200
+    assert calls == [value]
+    for invalid in (None, 1, "false"):
+        assert http.post("/api/sessions/test/prompt", json={"text": "hi", "enableFollowupSuggestions": invalid}).status_code == 400

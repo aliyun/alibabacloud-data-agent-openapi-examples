@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import type { Readable } from 'node:stream';
 import { OpenApiUtil, $OpenApiUtil } from '@alicloud/openapi-core';
-import { PromptAgentSessionRequestParams, PromptAgentSessionRequestParamsPrompt } from '@alicloud/dataworks-public20240518';
+import { PromptAgentSessionRequestParams, PromptAgentSessionRequestParamsMeta, PromptAgentSessionRequestParamsMetaInitialConfigOptions, PromptAgentSessionRequestParamsPrompt } from '@alicloud/dataworks-public20240518';
 import type { SdkClient } from './sdk.js';
 import { SdkError, runtimeFor, runtimeForSse } from './sdk.js';
 import { headerRequestId } from './normalize.js';
@@ -14,6 +14,21 @@ export async function callOpenApi(client: SdkClient, action: string, params: Rec
   const response = await client.callApi(new $OpenApiUtil.Params({ action, version: '2024-05-18', protocol: 'HTTPS',
     pathname: '/', method: 'POST', authType: 'AK', style: 'RPC', reqBodyType: 'formData', bodyType: 'json' }),
   new $OpenApiUtil.OpenApiRequest({ body: { Jsonrpc: '2.0', Id: randomUUID(), Params: JSON.stringify(params) } }), runtime);
+  return checkedResponse(response, action);
+}
+
+// The generated Config response omits JsonRpcResponse.Error. Check before the SDK casts it away.
+export function configClient(client: SdkClient): SdkClient {
+  const receiver = Object.create(client) as SdkClient;
+  receiver.callApi = async (...args: Parameters<SdkClient['callApi']>) => {
+    const response = await client.callApi(...args);
+    checkedResponse(response, args[0].action ?? 'AgentSessionConfig');
+    return response;
+  };
+  return receiver;
+}
+
+function checkedResponse(response: Awaited<ReturnType<SdkClient['callApi']>>, action: string) {
   const normalize = (value: unknown): unknown => Array.isArray(value) ? value.map(normalize)
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, val]) => [key[0]!.toLowerCase() + key.slice(1), normalize(val)])) : value;
   const body = normalize(response.body) as { requestId?: string; jsonRpcResponse?: { error?: { code?: string | number; errorCode?: string; message?: string; data?: unknown } } };
@@ -36,12 +51,18 @@ export async function openSessionEvents(client: SdkClient, sessionId: string, la
 
 /** Preserve newly declared metadata through SDK core while generated response models are still unpublished. */
 export async function* openPromptEvents(client: SdkClient, sessionId: string, text: string, id: string,
-  prompt = [new PromptAgentSessionRequestParamsPrompt({ type: 'text', text })]) {
+  prompt = [new PromptAgentSessionRequestParamsPrompt({ type: 'text', text })], followup?: boolean, config?: Record<string, string>) {
+  const meta = followup === undefined && !config ? undefined : new PromptAgentSessionRequestParamsMeta({
+    enableFollowupSuggestions: followup,
+    initialConfigOptions: config ? new PromptAgentSessionRequestParamsMetaInitialConfigOptions({
+      model: config.Model, mode: config.Mode, reasoningEffort: config.ReasoningEffort,
+    }) : undefined,
+  });
   const params = new $OpenApiUtil.Params({ action: 'PromptAgentSession', version: '2024-05-18', protocol: 'HTTPS',
     pathname: '/', method: 'POST', authType: 'AK', style: 'RPC', reqBodyType: 'formData', bodyType: 'json' });
   const request = new $OpenApiUtil.OpenApiRequest({ body: { Jsonrpc: '2.0', Id: id,
     Params: OpenApiUtil.arrayToStringWithSpecifiedStyle(new PromptAgentSessionRequestParams({ sessionId,
-      prompt }), 'Params', 'json') } });
+      prompt, meta }), 'Params', 'json') } });
   for await (const response of client.callSSEApi(params, request, runtimeForSse())) {
     const data = response.event?.data;
     if (data !== undefined && data !== '') {

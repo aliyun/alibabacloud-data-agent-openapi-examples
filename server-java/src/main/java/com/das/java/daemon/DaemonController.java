@@ -187,6 +187,7 @@ public class DaemonController {
     @GetMapping("/openapi/session-options")
     public Map<String, Object> openapiSessionOptions() {
         Map<String, Object> out = new LinkedHashMap<>(SessionOptions.describe(cfg));
+        if (live != null) out.put("followupSuggestions", true);
         out.put("promptTransport", live != null ? "http-stream" : "daemon");
         return out;
     }

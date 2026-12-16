@@ -135,7 +135,8 @@ def register_daemon_routes(app: FastAPI, cfg: AppConfig, live: LiveContext | Non
 
     @app.get("/d/openapi/session-options")
     async def d_openapi_session_options() -> dict[str, Any]:
-        return {**public_options(cfg), "promptTransport": "http-stream" if live else "daemon"}
+        return {**public_options(cfg), "promptTransport": "http-stream" if live else "daemon",
+                **({"followupSuggestions": True} if live else {})}
 
     @app.post("/d/session/{session_id}/model")
     @app.post("/d/session/{session_id}/approval-mode")

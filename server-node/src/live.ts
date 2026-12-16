@@ -722,11 +722,11 @@ export async function* livePromptFrames(
   sessionId: string,
   outboundText: string,
   acks?: string[],
-  scope: StreamTraceScope = {},
+  scope: StreamTraceScope = {}, followup?: boolean, config?: Record<string, string>,
 ): AsyncGenerator<AcpFrame, void, unknown> {
   const id = nextRpcId();
   try { yield* recoverPromptFrames(
-    { id, frames: initialPromptFrames(ctx, sessionId, outboundText, id, acks, scope) },
+    { id, frames: initialPromptFrames(ctx, sessionId, outboundText, id, acks, scope, followup, config) },
     (cursor, timeoutMs) => ({ id, frames: resumedPromptFrames(ctx, sessionId, id, cursor, timeoutMs, scope) }),
     error => toApiError(error, 'GetAgentSessionEvents').kind === 'transport',
     { sessionId, onResume: (cursor, attempt) => ctx.log?.info({ sessionId, eventId: cursor.eventId, attempt }, 'prompt_stream_resume') },
@@ -775,7 +775,7 @@ async function* resumedPromptFrames(ctx: LiveContext, sessionId: string, id: str
 }
 
 async function* initialPromptFrames(ctx: LiveContext, sessionId: string, outboundText: string,
-  id: string, acks: string[] | undefined, scope: StreamTraceScope): AsyncGenerator<AcpFrame> {
+  id: string, acks: string[] | undefined, scope: StreamTraceScope, followup?: boolean, config?: Record<string, string>): AsyncGenerator<AcpFrame> {
   delete scope.current;
   const attachments = ctx.cfg?.sessionAttachmentUpload ? new Set(
     Array.from(outboundText.matchAll(/(?:^|\s)@(upload\/([A-Za-z0-9_-]{1,128})_[a-f0-9]{32}(?:\.[A-Za-z0-9]{1,12})?)(?=\s|$)/g))
@@ -788,7 +788,7 @@ async function* initialPromptFrames(ctx: LiveContext, sessionId: string, outboun
       type: 'resource_link', name: relativePath.slice('upload/'.length), uri: `dataagent-attachment:${relativePath}`,
     }));
   }
-  const tracked = trackedSse(ctx.client, receiver => openPromptEvents(receiver, sessionId, outboundText, id, prompt));
+  const tracked = trackedSse(ctx.client, receiver => openPromptEvents(receiver, sessionId, outboundText, id, prompt, followup, config));
   scope.current = tracked;
 
   let unrecognized = 0;

@@ -31,7 +31,7 @@ Open the address printed in the terminal (normally <http://127.0.0.1:5173>). The
 
 ## Use your own DataAgent
 
-**The new OpenAPI actions require staged rollout access.** Before using LIVE mode, confirm that `UpdateAgent`, `GetAgentSessionEvents`, `ArchiveAgentSession`, and `DeleteAgentSession` are enabled for your calling account in the target region. Calls fail without rollout access, including the UI's live event subscription, archive, restore, and delete actions. You also need the corresponding RAM permissions. See the [OpenAPI examples](docs/OPENAPI-EXAMPLES.md).
+Check regional availability and grant the calling identity the required [RAM permissions](docs/RAM-PERMISSIONS.md).
 
 You need DataWorks enabled in the target region and a RAM user's AccessKey ID/secret with the necessary permissions. Start with the default official Agent, `dataworks_data_agent`; custom Agents must already be published and accessible. The ACS flow creates or reuses an instance without a resource group or ProjectId.
 
@@ -53,11 +53,15 @@ Run `npm start -- java`, `npm start -- python`, or `npm start -- node`. The back
 
 ## Sessions and supported interactions
 
+All three LIVE backends request follow-up suggestions by default. Click a native suggestion to send it. Suggestions are optional and are not restored on reload.
+
+With Node.js, open Session Settings → Current Session to change the model, approval mode or reasoning effort. These changes do not change new-session defaults. Java and Python support configuration at creation time.
+
 The UI uses the actual `sessionId` returned by OpenAPI. Creating a session and sending a prompt updates the URL to `/session/{sessionId}` without a hash. Reloading, sharing, and browser back/forward restore the selected session. Permission and question cards send replies upstream to continue the task.
 
 When Prompt and Events deliver the same reply or reasoning chunk, the UI displays it once using its native event identity. Identical text from distinct events is preserved.
 
-Use Session Settings in the sidebar to save defaults for new sessions, including the instance CU. The composer shows the locally recorded creation options for each session; unknown historic configurations are not inferred from new defaults. Existing session options are read-only.
+Use Session Settings in the sidebar to save defaults for new sessions, including the instance CU. The composer shows the locally recorded creation options for each session; unknown historic configurations are not inferred from new defaults.
 
 Cloud history is reloaded when opening a session. In LIVE mode, renaming, archiving/restoring, and deleting sessions call the corresponding OpenAPI Actions; the target region must provide and authorize them. The backend does not keep a session registry or local history journal. Some UI and usage features require additional upstream capabilities. Save important results separately.
 
@@ -108,7 +112,7 @@ Set `MOCK=1` before launching the backend for demo mode. In PowerShell set varia
 
 ## Development and support
 
-The Java async, Node.js, and Python backends use DataWorks SDK `10.0.0`. See [development and validation](docs/DEVELOPMENT.md), [Node.js](server-node/README.md), [Python](server-python/README.md), and [Java](server-java/README.md) for details.
+The Java async backend uses DataWorks SDK `10.0.3`. Node.js and Python use `10.3.0`. See [development and validation](docs/DEVELOPMENT.md), [Node.js](server-node/README.md), [Python](server-python/README.md), and [Java](server-java/README.md) for details.
 
 Public CI builds the frontend, runs Node/frontend tests, Python and Java tests, and all three MOCK HTTP contract checks. MOCK tests do not verify your cloud account permissions or all upstream behaviors.
 

@@ -42,12 +42,12 @@ function installRestoreCursorCompatibility(): () => void {
     // Only public factories and the public cursor setter are used. Other clients'
     // restores have no marked state and keep the SDK's original behavior.
     const wrappers: typeof originals = {
-      load: async (...args) => preserve(args[0], await originals.load(...args)),
-      resume: async (...args) => preserve(args[0], await originals.resume(...args)),
-      loadStandalone: async (...args) => preserve(args[0], await originals.loadStandalone(...args)),
-      resumeStandalone: async (...args) => preserve(args[0], await originals.resumeStandalone(...args)),
-      createOrAttach: async (...args) => preserve(args[0], await originals.createOrAttach(...args)),
-      createStandalone: async (...args) => preserve(args[0], await originals.createStandalone(...args)),
+      load: async (...args) => preserve(args[0], await originals.load.call(DaemonSessionClient, ...args)),
+      resume: async (...args) => preserve(args[0], await originals.resume.call(DaemonSessionClient, ...args)),
+      loadStandalone: async (...args) => preserve(args[0], await originals.loadStandalone.call(DaemonSessionClient, ...args)),
+      resumeStandalone: async (...args) => preserve(args[0], await originals.resumeStandalone.call(DaemonSessionClient, ...args)),
+      createOrAttach: async (...args) => preserve(args[0], await originals.createOrAttach.call(DaemonSessionClient, ...args)),
+      createStandalone: async (...args) => preserve(args[0], await originals.createStandalone.call(DaemonSessionClient, ...args)),
     };
     Object.assign(DaemonSessionClient, wrappers);
     restoreCompatibilityCleanup = () => {
@@ -69,11 +69,11 @@ function installRestoreCursorCompatibility(): () => void {
  * Do not retry an ambiguous POST: OpenAPI creation is not idempotent.
  */
 export interface OpenApiCreateOptions { agentName?: string; modelServiceId?: string; approvalMode?: string; reasoningEffort?: string; cu?: string }
-export interface SessionDefaults { agentName: string; model?: string; approvalMode: string; reasoningEffort?: string; cu?: string; models: string[]; promptTransport?: PromptTransport; attachmentMaxBytes?: number }
+export interface SessionDefaults { agentName: string; model?: string; approvalMode: string; reasoningEffort?: string; cu?: string; models: string[]; promptTransport?: PromptTransport; runtimeConfig?: boolean; followupSuggestions?: boolean; attachmentMaxBytes?: number }
 
 export function installOpenApiSessionCreation(client: DaemonClient, baseUrl: string,
   configure?: (options: OpenApiCreateOptions) => Promise<OpenApiCreateOptions>,
-  hooks?: { onCreated?: (options: OpenApiCreateOptions, session: DaemonStandaloneSession) => void; onCreateError?: (error: Error) => void; defaults?: () => Promise<SessionDefaults>; agentName?: (sessionId?: string) => string | undefined | Promise<string | undefined>; onDiscovered?: (sid: string, agent: string) => void; onRecoveryRequired?: (sid: string, automatic: boolean) => void; retryEarlyPrompt?: boolean },
+  hooks?: { onCreated?: (options: OpenApiCreateOptions, session: DaemonStandaloneSession) => void; onCreateError?: (error: Error) => void; defaults?: () => Promise<SessionDefaults>; agentName?: (sessionId?: string) => string | undefined | Promise<string | undefined>; onDiscovered?: (sid: string, agent: string) => void; onRecoveryRequired?: (sid: string, automatic: boolean) => void; turns?: import("./turn-options").TurnOptions },
   fetcher: typeof fetch = (...args) => fetch(...args)): () => void {
   // Reject before changing client methods or the shared SDK factory shim.
   if (installedClients.has(client)) throw new Error('OpenAPI session adapter is already installed on this client');
@@ -145,7 +145,7 @@ export function installOpenApiSessionCreation(client: DaemonClient, baseUrl: str
     if (value.promptTransport !== 'http-stream' && value.promptTransport !== 'daemon') throw new Error('后端未声明 Prompt 协议，请同步更新前后端。');
     return value.promptTransport;
   })();
-  const http = installHttpPromptTransport(client, baseUrl, readTransport, hooks?.onRecoveryRequired, fetcher, hooks?.retryEarlyPrompt);
+  const http = installHttpPromptTransport(client, baseUrl, readTransport, hooks?.onRecoveryRequired, fetcher, hooks?.turns);
   decorators.set(client, http.decorate);
   if (hooks?.defaults) client.getStandaloneSessionOptions = async () => {
     const result = await originalOptions.call(client);

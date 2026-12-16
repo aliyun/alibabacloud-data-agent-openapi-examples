@@ -21,8 +21,8 @@ interface RequestState {
   frameSequence: number;
   frameBytes: number;
   readers: Map<symbol, number>;
-  sawPromptFrame: boolean;
   cancelRequested: boolean;
+  checkTerminal?: () => void;
 }
 interface SessionState { cursor?: number; epoch?: string; listeners: Set<() => void>; subscribers: Set<symbol>; recoveries: number; generation: number }
 const MAX_REQUESTS = 64;
@@ -30,18 +30,18 @@ const MAX_LINE = 1024 * 1024;
 const MAX_PENDING_FRAME_BYTES = 4 * 1024 * 1024;
 const SUBSCRIPTION_RECOVERY_CODES = new Set(['INSTANCE_NOT_FOUND', 'RUNTIME_NOT_READY', 'DAEMON_STREAM_CONTRACT_INVALID']);
 const MAX_EVENT_RECONNECTS = 8;
+// All three HTTP proxies emit a heartbeat every 15s. Silence is not a terminal.
+const PROMPT_IDLE_MS = 45_000;
 const PROMPT_RECOVERY_TIMEOUT = 45_000;
 const SESSION_RECONNECT_TIMEOUT = 12_000;
 const PROMPT_RECOVERY_ATTEMPTS = 3;
 const GATEWAY_FAILURES = new Set([502, 503, 504]);
 
 class PromptStreamInterrupted extends Error {}
-class PromptActiveConflict extends Error {}
 class RecoveredPromptFailure extends Error {}
 
 function recoverablePromptError(value: { error?: unknown }, message: string): Error {
   const detail = value.error as { kind?: unknown; upstreamStatus?: unknown; errorCode?: unknown } | undefined;
-  if (detail?.kind === 'concurrent_rejected') return new PromptActiveConflict(message);
   const recoverable = detail?.kind === 'stream_break' || detail?.kind === 'prompt_not_dispatched'
     || (typeof detail?.upstreamStatus === 'number' && GATEWAY_FAILURES.has(detail.upstreamStatus))
     || detail?.errorCode === 'ServiceUnavailable'
@@ -100,16 +100,27 @@ function reconnectDelay(ms: number, signal: AbortSignal): Promise<void> {
 
 
 /** Consume this request's result independently of the Events subscriber; never render its content twice. */
-async function consume(body: ReadableStream<Uint8Array>, onFrame: (body: unknown) => void): Promise<PromptResult> {
+async function consume(record: RequestState, body: ReadableStream<Uint8Array>, onFrame: (body: unknown) => void): Promise<PromptResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let pending = '';
+  const expire = () => { void reader.cancel().catch(() => {}); };
+  let idle = setTimeout(expire, PROMPT_IDLE_MS);
+  // A matching Events terminal is a hint only. Resume from our own cursor
+  // if HTTP keeps sending heartbeats but never delivers the final bytes.
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  record.checkTerminal = () => {
+    grace ??= setTimeout(() => { if (!record.cancelRequested) expire(); }, 15_000);
+  };
   try {
     for (;;) {
       const chunk = await reader.read().catch(error => {
         throw new PromptStreamInterrupted(error instanceof Error ? error.message : '请求流读取中断', { cause: error });
       });
       if (chunk.done) throw new PromptStreamInterrupted('请求流未收到终态');
+      if (!chunk.value.byteLength) continue;
+      clearTimeout(idle);
+      idle = setTimeout(expire, PROMPT_IDLE_MS);
       pending += decoder.decode(chunk.value, { stream: true });
       let newline: number;
       while ((newline = pending.indexOf('\n')) >= 0) {
@@ -130,15 +141,17 @@ async function consume(body: ReadableStream<Uint8Array>, onFrame: (body: unknown
       if (pending.length > MAX_LINE) throw new Error('请求流超出单帧上限');
     }
   } finally {
-    await reader.cancel().catch(() => {});
+    clearTimeout(idle);
+    clearTimeout(grace);
+    delete record.checkTerminal;
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
 
 /** Browser-local request ownership. No receipt lookup or session state is stored on the proxy. */
 export function installHttpPromptTransport(client: DaemonClient, baseUrl: string, transport: () => Promise<PromptTransport>,
-  onRecoveryRequired?: (sessionId: string, automatic: boolean) => void,
-  fetcher: typeof fetch = (...args) => fetch(...args), retryEarlyPrompt = false) {
+  onRecoveryRequired?: (sessionId: string, automatic: boolean) => void, fetcher: typeof fetch = (...args) => fetch(...args), turns?: import("./turn-options").TurnOptions) {
   const originals = { prompt: client.prompt, promptNonBlocking: client.promptNonBlocking,
     subscribeEvents: client.subscribeEvents, heartbeat: client.heartbeat, cancel: client.cancel };
   const requests = new Map<string, RequestState>();
@@ -173,14 +186,14 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
     const cursor = record.cursor;
     // A heartbeat or 503 supplies no native prompt identity. Reconnect the session,
     // then reload history without assigning its uncorrelated events to this POST.
-    if (!cursor && !onRecoveryRequired) return;
+    if (record.cancelRequested || (!cursor && !onRecoveryRequired)) return;
     const budget = AbortSignal.any([signal, AbortSignal.timeout(cursor ? PROMPT_RECOVERY_TIMEOUT : SESSION_RECONNECT_TIMEOUT)]);
     const state = sessions.get(record.sessionId);
     const epoch = cursor?.eventEpoch ?? state?.epoch;
     let lastEventId = cursor ? record.lastPromptEventId ?? cursor.eventId : epoch ? state?.cursor : undefined;
-    for (let attempt = 0; attempt < PROMPT_RECOVERY_ATTEMPTS && !budget.aborted; attempt++) {
+    for (let attempt = 0; attempt < PROMPT_RECOVERY_ATTEMPTS && !budget.aborted && !record.cancelRequested; attempt++) {
       if (attempt) await reconnectDelay(250 * 2 ** (attempt - 1), budget);
-      if (budget.aborted) break;
+      if (budget.aborted || record.cancelRequested) break;
       const connection = new AbortController();
       let epochVerified = false;
       try {
@@ -189,12 +202,7 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
           connectTimeoutMs: 5_000,
           onEpoch: received => { epochVerified = received === epoch; },
         })) {
-          if (!cursor) {
-            if (event.id !== undefined && ['session_update', 'permission_request', 'permission_resolved', 'turn_complete', 'turn_error'].includes(event.type)) {
-              record.sawPromptFrame = true;
-            }
-            return;
-          }
+          if (!cursor) return;
           const data = event.data as { sessionId?: string; promptId?: string; stopReason?: string; message?: string };
           if (!epochVerified || event.type === 'session_closed' || event.type === 'session_died') return;
           if (event.type === 'stream_open') continue;
@@ -250,52 +258,39 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
     signal?.addEventListener('abort', abort, { once: true });
     const record: RequestState = { sessionId, promptId: crypto.randomUUID(), controller, ready: false,
       publish, delivered: new Set(), frames: [], frameSequence: 0, frameBytes: 0, readers: new Map(),
-      sawPromptFrame: false, cancelRequested: false,
+      cancelRequested: false,
       finished: Promise.resolve({ error: new Error('请求尚未开始') }),
       cleanup: () => signal?.removeEventListener('abort', abort) };
+    const sessionConfig = turns?.config(sessionId);
+    const enableFollowupSuggestions = turns?.begin(sessionId, record.promptId);
     requests.set(record.promptId, record);
     notify(sessionId);
     const readSignal = AbortSignal.any([controller.signal, disposal.signal]);
     const url = `${apiBase.href.replace(/\/$/, '')}/sessions/${encodeURIComponent(sessionId)}/prompt`;
     const openPrompt = async () => {
-      const response = await fetcher(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }), signal: readSignal }).catch(error => {
-        if (error instanceof TypeError && !readSignal.aborted) throw new PromptStreamInterrupted(error.message, { cause: error });
-        throw error;
-      });
-      if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('application/x-ndjson')) {
-        const value: unknown = await response.json().catch(() => ({}));
-        const error = apiHttpError(response.status, value, 'OpenAPI 请求失败或未返回 NDJSON');
-        if (GATEWAY_FAILURES.has(response.status)) throw new PromptStreamInterrupted(error.message, { cause: error });
-        if (retried && response.status === 409) throw new PromptActiveConflict(error.message, { cause: error });
-        throw error;
-      }
-      if (!response.body) throw new Error('OpenAPI 请求没有响应流');
-      return response.body;
+      const admission = new AbortController();
+      const timer = setTimeout(() => admission.abort(), PROMPT_IDLE_MS);
+      try {
+        const response = await fetcher(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, enableFollowupSuggestions, sessionConfig }), signal: AbortSignal.any([readSignal, admission.signal]) }).catch(error => {
+          if ((admission.signal.aborted || error instanceof TypeError) && !readSignal.aborted) throw new PromptStreamInterrupted(error.message, { cause: error });
+          throw error;
+        });
+        if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('application/x-ndjson')) {
+          const value: unknown = await response.json().catch(() => ({}));
+          const error = apiHttpError(response.status, value, 'OpenAPI 请求失败或未返回 NDJSON');
+          if (GATEWAY_FAILURES.has(response.status)) throw new PromptStreamInterrupted(error.message, { cause: error });
+          throw error;
+        }
+        if (!response.body) throw new Error('OpenAPI 请求没有响应流');
+        return response.body;
+      } finally { clearTimeout(timer); }
     };
-    let retried = false;
-    let attemptedSessionReconnect = false;
-    const needsHistory = (error: unknown): error is Error =>
-      error instanceof PromptStreamInterrupted || (retried && error instanceof PromptActiveConflict);
-    const retryPrompt = async () => {
-      if (!retryEarlyPrompt || retried || record.sawPromptFrame || record.cancelRequested) return;
-      await reconnectDelay(750, readSignal);
-      readSignal.throwIfAborted();
-      if (record.sawPromptFrame || record.cancelRequested || [...requests.values()].some(other =>
-        other !== record && other.sessionId === sessionId && !other.outcome)) return;
-      retried = true;
-      return openPrompt();
-    };
+    // No idempotency key. Even an empty response can follow an accepted write.
     try {
-      const firstBody = await openPrompt().catch(async error => {
-        if (!retryEarlyPrompt || !(error instanceof PromptStreamInterrupted) || readSignal.aborted) throw error;
-        attemptedSessionReconnect = true;
-        await resumePrompt(record, readSignal, () => {});
-        const body = await retryPrompt();
-        if (!body) throw error;
-        return body;
-      });
+      const firstBody = await openPrompt();
       const finish = (outcome: Outcome, localAbort = false): Outcome => {
+        turns?.finish(record.promptId, !localAbort && outcome.result?.stopReason === "end_turn");
         record.cleanup();
         // A local read abort says nothing about the remote task's terminal state.
         // WebShell already settles its local waiter on abort; do not render/replay a turn_error.
@@ -316,7 +311,6 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
         if (!disposed) notify(sessionId);
       };
       const onFrame = (body: unknown) => {
-        record.sawPromptFrame = true;
         const decoded = decodePromptEvent(body, sessionId, record.promptId);
         if (decoded.cursor) {
           if (record.cursor && (record.cursor.eventEpoch !== decoded.cursor.eventEpoch || record.cursor.promptId !== decoded.cursor.promptId))
@@ -330,36 +324,35 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
       };
       const readPrompt = async (body: ReadableStream<Uint8Array>): Promise<PromptResult> => {
         try {
-          return await consume(body, onFrame);
+          return await consume(record, body, onFrame);
         } catch (error) {
           if (!(error instanceof PromptStreamInterrupted) || readSignal.aborted) throw error;
           const result = await resumePrompt(record, readSignal, enqueue);
           if (result) return result;
           readSignal.throwIfAborted();
-          const replacement = await retryPrompt();
-          if (!replacement) throw error;
-          return readPrompt(replacement);
+          throw error;
         }
       };
       record.finished = readPrompt(firstBody).then(result => finish({ result }), error => {
         const localAbort = controller.signal.aborted || disposal.signal.aborted;
         return finish({ error: localAbort ? new DOMException('Aborted', 'AbortError')
-          : needsHistory(error) ? recoverHistory(sessionId, error)
+          : error instanceof PromptStreamInterrupted ? recoverHistory(sessionId, error)
           : error instanceof Error ? error : new Error(String(error)) }, localAbort);
       });
       return record;
     } catch (error) {
-      if (error instanceof PromptStreamInterrupted && !readSignal.aborted && !attemptedSessionReconnect) {
+      if (error instanceof PromptStreamInterrupted && !readSignal.aborted) {
         await resumePrompt(record, readSignal, () => {});
       }
       const localAbort = controller.signal.aborted || disposal.signal.aborted;
+      turns?.finish(record.promptId, false);
       record.cleanup(); controller.abort(); requests.delete(record.promptId); notify(sessionId); forgetSession(sessionId);
       throw localAbort ? new DOMException('Aborted', 'AbortError')
-        : needsHistory(error) ? recoverHistory(sessionId, error) : error;
+        : error instanceof PromptStreamInterrupted ? recoverHistory(sessionId, error) : error;
     }
   };
 
-  if (retryEarlyPrompt) {
+  {
     client.cancel = (...args: Parameters<DaemonClient['cancel']>) => {
       const [sessionId] = args;
       for (const record of requests.values()) {
@@ -407,22 +400,28 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
     if (options?.lastEventId === undefined) state.cursor = undefined;
     else state.cursor = Math.max(state.cursor ?? 0, options.lastEventId);
     const subscriber = Symbol('Events subscriber');
+    // POP Events may omit promptId. The native epoch + event ID still identifies
+    // the same frame on both streams, whichever arrives first.
     const delivered = new Map<string, EventIdRange[]>();
+    const firstNativeDelivery = (event: DaemonEvent, epoch: string | undefined) => firstReplyChunk(event, epoch, delivered);
     state.subscribers.add(subscriber);
     const closing = new AbortController();
     const signal = AbortSignal.any([closing.signal, disposal.signal, ...(options?.signal ? [options.signal] : [])]);
     let connection = new AbortController();
     let promptGeneration: RequestState | undefined;
     let strictGeneration: RequestState | undefined;
+    let verifiedEpoch: string | undefined;
     const open = () => {
+      verifiedEpoch = undefined;
       const streamConnection = connection;
       const generation = state.generation;
       const expectedEpoch = state.epoch;
-      return originals.subscribeEvents.call(client, sessionId, { ...options,
+      return originals.subscribeEvents.call(client, sessionId, { ...options, connectTimeoutMs: 10_000,
         signal: AbortSignal.any([streamConnection.signal, signal]), lastEventId: state.cursor, epoch: state.epoch,
         onEpoch: value => {
           if (streamConnection.signal.aborted || generation !== state.generation) return;
           if (expectedEpoch !== undefined && value !== expectedEpoch) throw new Error('Events 返回了其他运行代次，原问题没有重发。');
+          verifiedEpoch = value;
           state.epoch = value; options?.onEpoch?.(value);
         } });
     };
@@ -437,6 +436,7 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
     let next: ReturnType<typeof read> | undefined = read();
     let retry: Promise<{ kind: 'retry' }> | undefined;
     let failures = 0;
+    let followupRetries = 0;
     let recoveryNeeded = false;
     let recoveryNotified = false;
     const scheduleReconnect = () => {
@@ -456,6 +456,8 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
         if (latest?.cursor && !latest.outcome && strictGeneration !== latest) {
           connection.abort(); await upstream?.return(undefined).catch(() => {});
           strictGeneration = latest;
+          retry = undefined;
+          followupRetries = 0;
           if (state.epoch !== latest.cursor.eventEpoch) state.generation++;
           state.cursor = latest.cursor.eventId; state.epoch = latest.cursor.eventEpoch;
           connection = new AbortController(); upstream = open(); next = read();
@@ -470,7 +472,7 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
             }
             options?.onEpoch?.(queued.cursor.eventEpoch);
           }
-          if (firstReplyChunk(frame.event, queued.cursor?.eventEpoch, delivered)) yield frame.event;
+          if (firstNativeDelivery(frame.event, queued.cursor?.eventEpoch)) yield frame.event;
           queued.readers.set(subscriber, frame.sequence + 1);
           // Retain only data not yet applied by a currently attached reader.
           const readers = [...state.subscribers].map(reader => queued.readers.get(reader) ?? 0);
@@ -498,7 +500,7 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
           const automatic = state.recoveries++ < 1;
           onRecoveryRequired(sessionId, automatic);
         }
-        if (retry && !pending) return;
+        if (retry && !pending && !followupRetries) return;
         const incoming = await Promise.race([...(next ? [next] : []), ...(retry ? [retry] : []), awakened!, aborted]);
         if (incoming.kind === 'abort') return;
         if (incoming.kind === 'wake') continue;
@@ -516,6 +518,16 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
           continue;
         }
         if (incoming.kind === 'error' || incoming.value.done) {
+          // A followup can arrive after end_turn. Retry only the read-only subscription,
+          // retaining its native epoch and cursor. Never submit the prompt again.
+          if (turns?.enabled && strictGeneration?.cursor && strictGeneration === promptGeneration &&
+              (incoming.kind === 'remote' || incoming.error instanceof TypeError || GATEWAY_FAILURES.has((incoming.error as { status?: number })?.status ?? 0)) &&
+              followupRetries < 2 && !signal.aborted) {
+            followupRetries++;
+            next = undefined;
+            scheduleReconnect();
+            continue;
+          }
           // A POST can be admitted while this await was reading the remote stream.
           const stillPending = [...requests.values()].some(record => record.sessionId === sessionId && (!record.outcome || (record.publish && !record.delivered.has(subscriber))));
           if (!stillPending) {
@@ -540,15 +552,35 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
         }
         next = read();
         const event = incoming.value.value;
+        // A native runtime can close while the persisted OpenAPI Session and its OSS artifacts remain.
+        // Do not let web-shell treat that lifecycle event as deletion of the business Session.
+        if (event.type === 'session_closed' || event.type === 'session_died') {
+          recoveryNeeded = true; next = undefined; connection.abort();
+          await upstream?.return(undefined).catch(() => {});
+          continue;
+        }
         // These idless, promptless errors describe the subscription, never a failed model turn.
         const data = event.data as Record<string, unknown>;
+        if (event.type === 'followup_suggestion') {
+          if (event.id !== undefined) state.cursor = Math.max(state.cursor ?? 0, event.id);
+          // The daemon identifies the remote turn, WebShell settles the local HTTP prompt.
+          // Keep the original suggestion payload and translate only the correlation key.
+          const active = promptGeneration;
+          if (turns?.enabled && active?.cursor && requests.has(active.promptId) && active.cursor.promptId === data.daemonPromptId &&
+              active.cursor.eventEpoch === state.epoch && (data.sessionId === undefined || data.sessionId === sessionId) &&
+              !active.cancelRequested && (!active.outcome || active.outcome.result?.stopReason === 'end_turn')) {
+            yield { ...event, promptId: active.promptId, data: { ...data, sessionId, daemonPromptId: active.promptId } };
+          }
+          continue;
+        }
         const nativePromptId = event.promptId ?? data.promptId;
         const owner = typeof nativePromptId === 'string' ? owned.find(record => record.cursor?.promptId === nativePromptId) : undefined;
-        if (event.id !== undefined && ['session_update', 'permission_request', 'permission_resolved', 'turn_complete', 'turn_error'].includes(event.type)) {
-          for (const record of owned) if (!record.outcome) record.sawPromptFrame = true;
-        }
-        // Owned content has one ordered source: Prompt SSE. Independent Events remains
-        // available for observers; never append a second copy of this browser's turn.
+        if (owner?.cursor && owner === strictGeneration && verifiedEpoch === owner.cursor.eventEpoch
+          && data.sessionId === sessionId && (data.promptId === undefined || data.promptId === nativePromptId)
+          && event.id !== undefined && event.id > (owner.lastPromptEventId ?? owner.cursor.eventId)
+          && (event.type === 'turn_error' || event.type === 'turn_complete')) owner.checkTerminal?.();
+        // A proven native prompt UUID lets Prompt retain sole ownership. POP Events
+        // without that UUID instead shares epoch/event-ID dedup with Prompt below.
         if (owner && ['session_update', 'permission_request', 'permission_resolved', 'turn_complete', 'turn_error'].includes(event.type)) continue;
         if (!owner && owned.some(record => !record.outcome && !record.cursor && record.frameSequence > 0)
           && ['session_update', 'permission_request', 'permission_resolved'].includes(event.type)) continue;
@@ -568,7 +600,31 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
         // Proxy-owned receipt markers from an older server are not this browser's HTTP result.
         if (event._meta?.source === 'workbench_prompt_result') continue;
         if (event.id !== undefined) state.cursor = Math.max(state.cursor ?? 0, event.id);
-        if (firstReplyChunk(event, state.epoch, delivered)) yield event;
+        if (!firstNativeDelivery(event, state.epoch)) continue;
+        // POP Events sometimes beats the corresponding Prompt chunk and omits promptId.
+        // WebShell needs the stamped chunk for native followups. Wait only for the
+        // matching epoch + event ID, never assign another client's chunk by proximity.
+        const update = data.update as { sessionUpdate?: string } | undefined;
+        const active = promptGeneration;
+        if (turns?.enabled && active?.cursor && active.cursor.eventEpoch === state.epoch &&
+            event.type === 'session_update' && update?.sessionUpdate === 'agent_message_chunk' &&
+            !nativePromptId && event.id !== undefined && event.id >= active.cursor.eventId) {
+          if (!active.outcome && (active.lastPromptEventId ?? -1) < event.id) {
+            const timer = new AbortController();
+            const deadline = reconnectDelay(500, timer.signal);
+            try {
+              while (!active.outcome && (active.lastPromptEventId ?? -1) < event.id) {
+                reset();
+                const reason = await Promise.race([awakened!, aborted, deadline]);
+                if (reason?.kind !== 'wake' || !requests.has(active.promptId)) break;
+              }
+            } finally { timer.abort(); }
+            if (signal.aborted) return;
+          }
+          const match = active.frames.find(frame => frame.event.id === event.id);
+          if (match) { yield match.event; continue; }
+        }
+        yield event;
       }
     } finally {
       closing.abort(); state.listeners.delete(listener); state.subscribers.delete(subscriber);
@@ -592,17 +648,10 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
         }
       };
       const original = session.prompt;
-      const originalSubmit = session.submitPrompt;
       session.prompt = async (req, signal) => {
         if (await transport() === 'daemon') return original.call(session, req, signal);
         // The SDK's default prompt abort invokes Cancel. Local view disposal must only close this HTTP read.
         return client.prompt(session.sessionId, req, signal, session.clientId);
-      };
-      session.submitPrompt = async (req, signal) => {
-        if (await transport() === 'daemon') return originalSubmit.call(session, req, signal);
-        const accepted = await client.promptNonBlocking(session.sessionId, req, signal, session.clientId);
-        if (!('promptId' in accepted) || typeof accepted.promptId !== 'string' || !accepted.promptId) throw new Error('Prompt 标识缺失');
-        return accepted as Awaited<ReturnType<typeof originalSubmit>>;
       };
     },
     dispose() {
@@ -613,7 +662,7 @@ export function installHttpPromptTransport(client: DaemonClient, baseUrl: string
       requests.clear(); sessions.clear();
       client.prompt = originals.prompt; client.promptNonBlocking = originals.promptNonBlocking;
       client.subscribeEvents = originals.subscribeEvents; client.heartbeat = originals.heartbeat;
-      if (retryEarlyPrompt) client.cancel = originals.cancel;
+      client.cancel = originals.cancel;
     },
   };
 }

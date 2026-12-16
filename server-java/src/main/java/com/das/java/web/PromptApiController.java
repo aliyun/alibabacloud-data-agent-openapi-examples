@@ -64,6 +64,11 @@ public class PromptApiController {
         @PathVariable("id") String sessionId,
         @RequestBody(required = false) Map<String, Object> body,
         HttpServletResponse response) throws IOException {
+        if (body != null && body.containsKey("enableFollowupSuggestions")
+            && !(body.get("enableFollowupSuggestions") instanceof Boolean)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "enableFollowupSuggestions 必须是布尔值"));
+        }
+        Boolean followup = body == null ? null : (Boolean) body.get("enableFollowupSuggestions");
         String text = body != null && body.get("text") instanceof String s ? s.trim() : "";
         if (text.isEmpty()) {
             return json(ApiError.apiError("rpc_error", "prompt 文本为空"));
@@ -77,7 +82,7 @@ public class PromptApiController {
         if (live != null) {
             // 注意这里只是**登记**了参数，HTTP 请求要到 producer 线程第一次 next() 才发出——
             // 所以在响应 headers flush 前构造它不会碰到上游（与 Node 异步生成器、Python async gen 的惰性和本一致）。
-            source = new LivePromptSource(live, sessionId, outbound, popRequestIds);
+            source = new LivePromptSource(live, sessionId, outbound, popRequestIds, followup);
         } else {
             MockScenario scenario = MockFixtures.findScenario(sessionId);
             if (scenario == null) {
@@ -158,11 +163,13 @@ public class PromptApiController {
         private final LiveClient live;
         private final String sessionId;
         private final String outbound;
+        private final Boolean followup;
         private final List<String> acks;
         private volatile RecoveringPromptStream stream;
         private volatile boolean closed;
 
-        LivePromptSource(LiveClient live, String sessionId, String outbound, List<String> acks) {
+        LivePromptSource(LiveClient live, String sessionId, String outbound, List<String> acks, Boolean followup) {
+            this.followup = followup;
             this.live = live;
             this.sessionId = sessionId;
             this.outbound = outbound;
@@ -177,7 +184,7 @@ public class PromptApiController {
             if (closed) return null;
             if (stream == null) {
                 try {
-                    stream = live.openPromptStream(sessionId, outbound, acks);
+                    stream = live.openPromptStream(sessionId, outbound, acks, followup);
                     if (closed) { stream.close(); return null; }
                 } catch (Exception e) {
                     if (e instanceof DasApiException de) throw de;

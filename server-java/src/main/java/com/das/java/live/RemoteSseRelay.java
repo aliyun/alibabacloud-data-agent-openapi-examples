@@ -198,7 +198,9 @@ public final class RemoteSseRelay {
                     throw new IOException("Invalid session metadata event");
             }
             case "followup_suggestion" -> {
-                if (!(data.get("sessionId") instanceof String) || !(data.get("suggestion") instanceof String))
+                boolean ranked = data.get("suggestions") instanceof List<?> items && !items.isEmpty()
+                    && items.stream().allMatch(item -> item instanceof String);
+                if (!(data.get("sessionId") instanceof String) || !(data.get("suggestion") instanceof String) && !ranked)
                     throw new IOException("Invalid follow-up suggestion event");
             }
             case "settings_reloaded" -> {

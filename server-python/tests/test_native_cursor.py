@@ -115,3 +115,12 @@ async def test_bad_prompt_json_is_not_a_retryable_network_failure():
         _ = [frame async for frame in prompt_events(client, "business", "hello", "rpc", None)]
     assert failure.value.api_error.kind == "stream_break"
     assert client.closed and len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_followup_is_sent_on_the_original_prompt(enabled):
+    client = Client([{"RequestId": "ack"}])
+    _ = [frame async for frame in prompt_events(client, "business", "hello", "rpc", None, enabled)]
+    assert len(client.calls) == 1
+    assert json.loads(client.calls[0][1].body["Params"])["Meta"] == {"EnableFollowupSuggestions": enabled}

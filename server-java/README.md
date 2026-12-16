@@ -35,7 +35,7 @@ mvn -f server-java/pom.xml package
 
 ## LIVE 无状态会话代理
 
-真实调用 `GetAgentSessionEvents`、`ArchiveAgentSession`、`DeleteAgentSession` 和管理示例中的 `UpdateAgent` 前，调用账号必须在目标地域开通对应灰度。未开通时，相关调用会报错。详见[OpenAPI 调用示例](../docs/OPENAPI-EXAMPLES.md)。
+使用真实接口前，请确认目标地域支持相应操作，并为调用身份授予所需的 [RAM 权限](../docs/RAM-PERMISSIONS.md)。
 
 `GET /d/openapi/session-options` 返回 `{agentName, model?, approvalMode, reasoningEffort?, models, promptTransport}`；LIVE 的 `promptTransport` 为 `http-stream`，MOCK 为 `daemon`。默认值读取 `DATAAGENT_MODEL`、`DATAAGENT_MODE`（默认 `yolo`）、`DATAAGENT_REASONING_EFFORT` 和逗号分隔的 `DATAAGENT_MODELS`。
 
@@ -67,9 +67,9 @@ Cancel 保留兼容：现代响应明确 Delivered/Noop 为 true，或旧响应�
 
 ## SDK 覆盖与本地验证
 
-使用官方异步 SDK `com.aliyun:alibabacloud-dataworks_public20240518:10.0.2`。创建会话、改名、列表使用生成式 `AsyncClient` 方法，Prompt/Load 使用生成式 SSE 方法。需要保留原始响应的操作通过官方 `BaseClientBuilder` / `TeaAsyncHandler` 扩展接口调用。Events GET 使用 SDK 签名及字节流传输。
+使用官方异步 SDK `com.aliyun:alibabacloud-dataworks_public20240518:10.0.3`。创建会话、改名、列表使用生成式 `AsyncClient` 方法，Prompt/Load 使用生成式 SSE 方法。需要保留原始响应的操作通过官方 `BaseClientBuilder` / `TeaAsyncHandler` 扩展接口调用。Events GET 使用 SDK 签名及字节流传输。
 
-按 Java 异步 SDK 10.0.2 的 JAR 核对：
+按 Java 异步 SDK 10.0.3 的 JAR 核对：
 
 | 能力 | 正式 SDK 模型与本示例调用方式 |
 | --- | --- |

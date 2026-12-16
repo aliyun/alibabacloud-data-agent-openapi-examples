@@ -45,7 +45,7 @@ function decodeRemoteEvent(frame: RawSseEvent, sessionId: string, nativeSessionI
   data = json(data ?? {});
   if (!object(data)) throw new Error('GetAgentSessionEvents 的事件缺少 data');
   const subject = data.sessionId ?? value.sessionId;
-  for (const supplied of [data.sessionId, value.sessionId]) {
+  for (const supplied of [data.sessionId, value.sessionId, data.SessionId, value.SessionId, outer.SessionId, outer.sessionId]) {
     if (supplied !== undefined && supplied !== sessionId && supplied !== nativeSessionId) throw invalidReplay();
   }
   for (const promptId of [value.promptId, data.promptId]) {
@@ -59,7 +59,7 @@ function decodeRemoteEvent(frame: RawSseEvent, sessionId: string, nativeSessionI
   if (control && value.id !== undefined) throw new Error('控制事件不能签发原生业务游标');
   let id: number | undefined;
   if (!control && rawId !== undefined && rawId !== '') {
-    if (!/^\d+$/.test(String(rawId)) || !Number.isSafeInteger(Number(rawId))) throw new Error('无效的远端事件游标');
+    if ((typeof rawId !== 'string' && typeof rawId !== 'number') || !/^\d+$/.test(String(rawId)) || !Number.isSafeInteger(Number(rawId))) throw new Error('无效的远端事件游标');
     id = Number(rawId);
     if (frame.id !== undefined && frame.id !== '' && Number(frame.id) !== id) throw new Error('SSE 与事件游标不一致');
   }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { registerRuntimeConfig } from './runtime-config.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { stripMarkerInstruction, type SessionSummary } from '@das/shared';
 import type { AppConfig } from '../config.js';
@@ -31,10 +32,11 @@ export async function registerLiveDaemonRoutes(app: FastifyInstance, cfg: AppCon
   const live: LiveContext = { client, cfg, log: app.log };
   const forAgent = (value: unknown): LiveContext => ({ ...live, cfg: { ...cfg, agentName: optionalAgentName(value) ?? cfg.agentName } });
   await app.register(async d => {
+    registerRuntimeConfig(d, client);
     if (cfg.sessionAttachmentUpload) await registerAttachmentRoutes(d, client, cfg.sessionAttachmentOssOrigin);
     d.get('/health', async () => ({ status: 'ok' }));
     d.get('/openapi/session-options', async () => ({
-      ...publicSessionOptions(cfg), promptTransport: 'http-stream',
+      ...publicSessionOptions(cfg), promptTransport: 'http-stream', runtimeConfig: true, followupSuggestions: true,
       ...(cfg.sessionAttachmentUpload ? { attachmentMaxBytes: attachmentMaxBytes() } : {}),
     }));
     d.get('/capabilities', async () => ({ v: 1, mode: 'standalone',

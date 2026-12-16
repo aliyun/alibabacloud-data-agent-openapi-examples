@@ -333,6 +333,9 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     @app.post("/api/sessions/{session_id}/prompt")
     async def prompt(session_id: str, request: Request) -> Any:
         body = await _json_body(request)
+        followup = body.get("enableFollowupSuggestions")
+        if "enableFollowupSuggestions" in body and not isinstance(followup, bool):
+            return JSONResponse({"error": "enableFollowupSuggestions 必须是布尔值"}, status_code=400)
         text = body.get("text") if isinstance(body.get("text"), str) else ""
         text = text.strip()
 
@@ -414,7 +417,7 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
 
         if live:
             pop_request_ids: list[str] = []
-            frames_source = live_prompt_frames(live, session_id, outbound, pop_request_ids)
+            frames_source = live_prompt_frames(live, session_id, outbound, pop_request_ids, followup)
             return build_stream(frames_source, pop_request_ids)
 
         scenario = mf.find_scenario(session_id)

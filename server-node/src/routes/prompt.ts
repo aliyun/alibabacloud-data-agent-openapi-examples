@@ -3,6 +3,7 @@ import type { FastifyBaseLogger, FastifyInstance, FastifyReply } from 'fastify';
 import { apiError, type AcpFrame } from '@das/shared';
 
 import type { AppConfig } from '../config.js';
+import { parseRuntimeConfig } from '../daemon/runtime-config.js';
 import { tryAcquire } from '../inflight.js';
 import { livePromptFrames, type LiveContext } from '../live.js';
 import { findScenario, readFixtureFrames } from '../mock/fixtures.js';
@@ -14,6 +15,8 @@ import type { StreamTraceScope } from '../stream-diagnostics.js';
 
 interface PromptBody {
   text?: unknown;
+  enableFollowupSuggestions?: boolean;
+  sessionConfig?: unknown;
 }
 
 /** Connection-owned NDJSON: LIVE concurrency belongs to POP; only MOCK uses the local admission lock. */
@@ -28,6 +31,12 @@ export async function registerPromptRoutes(
     const sessionId = request.params.id;
     const text = typeof request.body?.text === 'string' ? request.body.text.trim() : '';
 
+    const followup = request.body?.enableFollowupSuggestions;
+    if (followup !== undefined && typeof followup !== 'boolean')
+      return reply.code(400).send({ error: 'enableFollowupSuggestions 必须是布尔值' });
+    const config = parseRuntimeConfig(request.body?.sessionConfig, true);
+    if (request.body?.sessionConfig !== undefined && !config)
+      return reply.code(400).send({ error: '无效的本轮配置' });
     if (!text) {
       return reply.send({ ok: false, error: apiError('rpc_error', 'prompt 文本为空') });
     }
@@ -121,7 +130,7 @@ export async function registerPromptRoutes(
        */
       const popRequestIds: string[] = [];
       const trace: StreamTraceScope = {};
-      return pump(livePromptFrames(live, sessionId, outbound, popRequestIds, trace), popRequestIds, trace);
+      return pump(livePromptFrames(live, sessionId, outbound, popRequestIds, trace, followup, config), popRequestIds, trace);
     }
 
     const scenario = findScenario(sessionId);

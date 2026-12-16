@@ -4,6 +4,8 @@
 
 配置中的 `<ACCOUNT_ID>`、`<SERVICE_USER_NAME>` 等均为占位符，使用前替换。本文不包含真实凭据。
 
+Node.js 的模型目录需要 `dataworks:ListAgentModels`。读取当前会话配置需要 `dataworks:GetAgentSessionConfig`，修改还需要 `dataworks:SetAgentSessionConfig`。按需授予运行身份，以下基础策略不包含这三项。推荐追问沿用 Prompt 和 Events 权限。
+
 ## 1. 身份与职责
 
 | 身份 | 职责 | 使用的凭据或标识 | 权限配置 |
@@ -204,7 +206,7 @@ RAM API 策略不会自动授予 DataWorks 租户管理员身份、工作空间�
 | 语义任务及工作空间 | 会话运行角色 | 角色应加入语义任务所属工作空间，并获得任务及产物读取权限；RAM 的 Get/List/Query 授权不能代替空间成员权限 |
 | Holo 账密映射 | 本次 SourceIdentity 对应的业务用户 | 映射 UserId 与 AssumeRole.SourceIdentity 保持一致，并匹配实际 Holo 实例和作用域 |
 | Holo 数据权限 | 映射中的数据库账号 | 具备目标库连接、目标表读取及按需行级权限 |
-| 地域与服务路由 | 管理身份和运行身份所在的实际链路 | 接口发布和灰度配置应覆盖目标地域及身份；接口不存在或走旧应用不应通过扩大 RAM 权限解决 |
+| 地域与服务路由 | 管理身份和运行身份所在的实际链路 | 确认目标地域支持所需接口；接口不存在或走旧应用不应通过扩大 RAM 权限解决 |
 
 角色名称、角色 ID 和角色 ARN 不能互换：
 

@@ -10,7 +10,7 @@
 
 ## 接口与参数
 
-调用 `UpdateAgent`、`ArchiveAgentSession`、`DeleteAgentSession` 或 `GetAgentSessionEvents` 前，调用账号必须在目标地域开通对应灰度。未开通时，相关调用会报错。使用下列 SDK 示例或从 Workbench 网页发起调用时，均需满足灰度和 RAM 授权要求。
+使用真实接口前，请确认目标地域支持相应操作，并为调用身份授予所需的 [RAM 权限](RAM-PERMISSIONS.md)。
 
 | POP Action / 字段 | 作用与调用参数 |
 |---|---|
@@ -45,6 +45,20 @@
 模型留空时**省略 Model 字段**，沿用 Agent 配置；`none` 关闭思考，仍须由模型支持。`Mode` 支持 `default/yolo/plan/auto-edit/auto`。这些参数只在创建时应用，不能用它们修改已有会话。YOLO 不会自动回答 `ask_user_question`。ACS 不需要资源组或 ProjectId。
 
 `Cu` 是字符串，可传 `"2"`、`"4"`、`"8"` 或 `"12"`。Workbench 默认传 `"4"`，可用 `DATAAGENT_CU` 或网页会话设置指定。共享模式下，传入 CU 后只复用同规格实例，没有匹配实例时新建。直接调用 OpenAPI 时可省略 `Cu`，共享实例复用不受 CU 限制。
+
+### 推荐追问与会话配置
+
+三个后端的 `POST /api/sessions/:id/prompt` 接受 `{"text":"分析本月销量","enableFollowupSuggestions":true}`，将布尔值传给 `PromptAgentSession.Params.Meta.EnableFollowupSuggestions`。显式传 `false` 可关闭，省略时沿用运行时行为。主回答完成后，继续从 `GetAgentSessionEvents` 接收可选的 `followup_suggestion`，只展示本轮建议。
+
+Node.js 的 LIVE 代理另提供以下接口。示例值须以当前账号的模型目录和会话返回的可选值为准。
+
+| 本地请求 | OpenAPI | 返回内容 |
+| --- | --- | --- |
+| `GET /d/openapi/models` | `ListAgentModels` | `models` 数组，包含 `modelId` 和 `displayName` |
+| `GET /d/openapi/sessions/:id/config` | `GetAgentSessionConfig` | 当前模型、模式、思考深度和可选的 `configOptions` |
+| `POST /d/openapi/sessions/:id/config`，请求体 `{"mode":"plan"}` | `SetAgentSessionConfig` | 更新后的实际配置 |
+
+仅提交需要修改的字段。选择模型时 Set 使用 `ModelId`，后续 Prompt 使用 `Meta.InitialConfigOptions.Model`。超时或断流后先回读配置或历史，避免重复写入。遇到 403 时核对调用身份的 RAM 权限。
 
 ## 会话接口的三语言示例
 
@@ -120,7 +134,7 @@ async def example():
 
 ### Java
 
-在 `server-java` 项目的独立程序中按需调用；使用 SDK `10.0.2`：
+在 `server-java` 项目的独立程序中按需调用；使用 SDK `10.0.3`：
 
 ```java
 import com.das.java.config.AppConfig;
@@ -143,7 +157,7 @@ Java 创建和改名使用生成式方法，缺少生成方法的接口通过[Po
 
 ## 订阅、发送与续接
 
-**两条流按“先 Prompt、后 Events”衔接。** 当前账号和目标地域需开启 `GetAgentSessionEvents` 灰度。保留原 Session ID，提交一次 `PromptAgentSession` 并持续消费其 SSE；后台按需恢复运行态。收到真实业务帧的 `Meta.EventCursor`（SDK 可能是 `meta.eventCursor`，直接 JSON-RPC 为 `_meta.eventCursor`）后，再用其 `EventId` 作为 `Last-Event-Id`、`EventEpoch` 作为同名 query，订阅独立 Events。HTTP 200、POP RequestId、JSON-RPC id 都不是恢复完成或续接位置。
+**两条流按“先 Prompt、后 Events”衔接。** 保留原 Session ID，提交一次 `PromptAgentSession` 并持续消费其 SSE；后台按需恢复运行态。收到真实业务帧的 `Meta.EventCursor`（SDK 可能是 `meta.eventCursor`，直接 JSON-RPC 为 `_meta.eventCursor`）后，再用其 `EventId` 作为 `Last-Event-Id`、`EventEpoch` 作为同名 query，订阅独立 Events。HTTP 200、POP RequestId、JSON-RPC id 都不是恢复完成或续接位置。
 
 首个游标指向已经收到的事件，因此这帧必须处理，不能直接丢弃后只显示 Events。本示例中，本浏览器提交轮次的内容、权限卡和结果统一由 Prompt 流处理；独立 Events 对同一原生 Prompt 的重复内容不再追加，其他观察者事件仍可接收。Prompt 流保留到业务终态，Events 失败不取消或重发 Prompt。兼容链路没有可信游标时继续 Prompt，不猜测 `0`，也不因此阻断发问。
 

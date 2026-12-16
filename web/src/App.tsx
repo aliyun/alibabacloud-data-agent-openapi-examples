@@ -1,3 +1,5 @@
+import { TurnOptions } from './turn-options';
+import { RuntimeSettings } from './runtime-controls';
 import { useCallback, useEffect, useState, useContext, useRef, type ComponentProps, type ReactNode } from 'react';
 
 import {
@@ -309,6 +311,7 @@ export function OpenApiSessionCreation({ children, theme = 'dark', onThemeChange
   const [configError, setConfigError] = useState<string>();
   const [createError, setCreateError] = useState<string>();
   const [settingsOpen, setSettingsOpen] = useState(settingsInitiallyOpen ?? false);
+  const [turns] = useState(() => new TurnOptions());
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(settingsExtension ? 'connection' : 'session');
   const [revision, setRevision] = useState(0);
   const [recoveryRequest, setRecoveryRequest] = useState<SessionRecoveryRequest>();
@@ -321,10 +324,22 @@ export function OpenApiSessionCreation({ children, theme = 'dark', onThemeChange
   }, []);
   useEffect(() => {
     let mounted = true;
+    let catalog: Promise<string[]> | undefined;
     const readDefaults = async () => {
       const response = await fetcher(`${baseUrl}/openapi/session-options`, { signal: AbortSignal.timeout(10_000) });
       if (!response.ok) throw apiHttpError(response.status, await response.json().catch(() => undefined), '无法读取会话配置，请确认后端版本');
       const remote = await response.json() as SessionDefaults;
+      turns.enabled = remote.followupSuggestions ?? remote.runtimeConfig;
+      if (remote.runtimeConfig) {
+        catalog ??= fetcher(`${baseUrl}/openapi/models`, { signal: AbortSignal.timeout(6000) })
+          .then(async r => {
+            if (!r.ok) throw new Error('模型目录不可用');
+            return (await r.json()).models.map((m: { modelId: string }) => m.modelId);
+          }).catch(() => { catalog = undefined; return []; });
+        const models = await catalog;
+        if (models.length) remote.models = models;
+      }
+
       const options = { ...remote, agentName: readSelectedAgent(baseUrl) };
       if (!options || typeof options.agentName !== 'string' || !Array.isArray(options.models)) throw new Error('无效的会话默认配置');
       if (mounted) { setDefaults(options); setConfigError(undefined); }
@@ -338,7 +353,7 @@ export function OpenApiSessionCreation({ children, theme = 'dark', onThemeChange
       return { ...resolveCreationOptions(options, preferences, initial), agentName };
     }, {
       onRecoveryRequired: requestRecovery,
-      retryEarlyPrompt: true,
+      turns,
       onDiscovered: (sid, agent) => saveSessionAgent(baseUrl, sid, agent),
       agentName: sid => sid ? readSessionAgent(baseUrl, sid) ?? readSelectedAgent(baseUrl) : readSelectedAgent(baseUrl),
       defaults: async () => {
@@ -389,7 +404,8 @@ export function OpenApiSessionCreation({ children, theme = 'dark', onThemeChange
       {notice?.sessionId === sessionId && notice?.message && <div role="alert" style={{ position: 'fixed', top: 12, right: 12, maxWidth: 520, zIndex: 100, padding: 12, borderRadius: 8, background: '#4a2020', color: '#fff' }}>{notice.message}</div>}
       {readyClient === client ? children : null}
     </SessionRecoveryContext.Provider></div>
-    <SessionSettingsDialog extension={settingsExtension} />
+    <SessionSettingsDialog extension={settingsExtension} current={sessionId && defaults?.runtimeConfig ?
+      <RuntimeSettings key={sessionId} base={baseUrl} sessionId={sessionId} turns={turns} fetcher={fetcher} disabled={false} /> : null} />
   </SessionSettingsContext.Provider>;
 }
 

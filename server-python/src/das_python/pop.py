@@ -25,9 +25,11 @@ def descriptor(action: str, method: str = "POST") -> Params:
                   method=method, auth_type="AK", style="RPC", req_body_type="formData", body_type="json")
 
 
-async def prompt_events(client: Any, session_id: str, text: str, rpc_id: str, runtime: Any):
+async def prompt_events(client: Any, session_id: str, text: str, rpc_id: str, runtime: Any, followup: bool | None = None):
     request = OpenApiRequest(body={"Id": rpc_id, "Jsonrpc": "2.0", "Params": json.dumps({
-        "SessionId": session_id, "Prompt": [{"Type": "text", "Text": text}]}, ensure_ascii=False)})
+        "SessionId": session_id, "Prompt": [{"Type": "text", "Text": text}],
+        **({"Meta": {"EnableFollowupSuggestions": followup}} if followup is not None else {})
+    }, ensure_ascii=False)})
     stream = client.call_sseapi_async(descriptor("PromptAgentSession"), request, runtime)
     stream = await stream if inspect.isawaitable(stream) else stream
     try:

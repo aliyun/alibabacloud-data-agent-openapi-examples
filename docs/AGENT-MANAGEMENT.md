@@ -16,7 +16,7 @@
 | DataWorks 产品侧 | Agent 所有权/可见性及引用资源权限；准备企业级 Skill/套件等资源时须满足租户管理员要求。RAM API 授权不会自动授予租户管理员，也不表示所有个人 Agent 操作都必须由租户管理员执行 |
 | 数据源 | Agent 执行 SQL、读取表或调用工具所用身份的实际数据权限；发布 Agent 不会自动授权数据访问 |
 
-调用 `UpdateAgent` 前，管理身份所属账号必须在目标地域开通该接口的灰度。未开通时，更新调用会报错。
+使用真实接口前，请确认目标地域支持相应操作，并为调用身份授予所需的 [RAM 权限](RAM-PERMISSIONS.md)。
 
 以下命令从仓库根执行，使用 Bash/zsh。先执行 `cp .env.example .env.admin`，在本地受保护的 `.env.admin` 中配置管理身份、`MOCK=0`、地域、endpoint 与目标 `DATAAGENT_AGENT_NAME`。不要复制他人的凭证。会话服务仍使用自己的 `.env`；`DAS_ENV=admin` 只为独立管理进程选择配置，不是自动扮演角色。进程已导出的变量优先于文件，运行前确认凭证来源，勿打印完整环境。修改环境文件后重新运行命令；CLI 登录/profile 不会被这些 SDK client 自动读取。
 
@@ -152,6 +152,6 @@ try (var manager = new com.das.java.live.AgentManagementExample(
 
 三语言示例支持的更新字段不完全相同，以各函数签名为准。管理接口为 DataWorks `2024-05-18`，使用顶层 form 参数，返回 `{Agent, RequestId}`；会话接口使用 JSON-RPC `Params`，不可混用包装。
 
-三个后端使用 SDK 10.0.0 的生成式 `UpdateAgent` 方法，管理示例返回 SDK 响应模型序列化后的 `Agent` 和 `RequestId`。需要完整定义时调用 `GetAgent`。Python 示例显式省略未指定的引用列表，避免 SDK 将其序列化为空数组。
+三个后端使用各自 SDK 的生成式 `UpdateAgent` 方法，管理示例返回 SDK 响应模型序列化后的 `Agent` 和 `RequestId`。需要完整定义时调用 `GetAgent`。Python 示例显式省略未指定的引用列表，避免 SDK 将其序列化为空数组。
 
 AssumeRole 仅见[独立接入指南](ASSUME-ROLE.md)。当前示例不自动获取 STS，也未透传 SecurityToken；不要把 STS 临时 AK/SK 当作长期 AK/SK 直接使用。管理凭证不进入前端、localStorage、导出配置或日志。

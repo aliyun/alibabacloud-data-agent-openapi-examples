@@ -35,7 +35,7 @@ bash scripts/dev-server.sh python
 
 ## 会话配置与实时事件
 
-真实调用 `GetAgentSessionEvents`、`ArchiveAgentSession`、`DeleteAgentSession` 和管理示例中的 `UpdateAgent` 前，调用账号必须在目标地域开通对应灰度。未开通时，相关调用会报错。
+使用真实接口前，请确认目标地域支持相应操作，并为调用身份授予所需的 [RAM 权限](../docs/RAM-PERMISSIONS.md)。
 
 `DATAAGENT_AGENT_NAME` 指定已存在的 Agent。创建默认值使用 `DATAAGENT_MODEL`、
 `DATAAGENT_MODE`（默认 `yolo`）、`DATAAGENT_REASONING_EFFORT`；
@@ -71,7 +71,7 @@ Load 读取远端历史，Prompt 通过独立 HTTP 请求提交新问题；LIVE 
 浏览器 epoch 来自可信 stream_open，不按 endpoint、region 或 session 生成。
 断线由客户端重订阅，后端不会为恢复 Events 重发 Prompt。
 
-归档、删除及 UpdateAgent 使用 SDK 10.0.0 的生成方法，归档仍校验目标状态，删除接受空 Result。生成的 Events SSE 方法使用 POST，workbench 继续通过 `call_sseapi_async` 发送签名 GET，传递 `Last-Event-Id` 并增量读取 SSE。
+归档、删除及 UpdateAgent 使用 SDK 10.3.0 的生成方法，归档仍校验目标状态，删除接受空 Result。生成的 Events SSE 方法使用 POST，workbench 继续通过 `call_sseapi_async` 发送签名 GET，传递 `Last-Event-Id` 并增量读取 SSE。
 
 ## 独立 Agent 管理示例
 

@@ -312,3 +312,21 @@ it('keeps MOCK on daemon admission and event transport', async () => {
   const app = await appFor();
   expect((await app.inject('/d/openapi/session-options')).json().promptTransport).toBe('daemon');
 });
+
+it.each([true, false, undefined])('sends followup=%s on the original SDK request only', async enabled => {
+  const fake = fakeClient();
+  const app = await appFor(clientOf(fake));
+  try {
+    const res = await app.inject({ method: 'POST', url: '/api/sessions/sid/prompt',
+      payload: { text: 'question', enableFollowupSuggestions: enabled,
+        ...(enabled ? { sessionConfig: { modelId: 'm', reasoningEffort: 'high' } } : {}) } });
+    expect(res.statusCode).toBe(200);
+    expect(fake.callSSEApi).toHaveBeenCalledOnce();
+    const [, request] = fake.callSSEApi.mock.calls[0] as unknown as [unknown, { body: { Params: string } }];
+    const params = JSON.parse(request.body.Params);
+    expect(params.Meta).toEqual(enabled === undefined ? undefined : {
+      EnableFollowupSuggestions: enabled,
+      ...(enabled ? { InitialConfigOptions: { Model: 'm', ReasoningEffort: 'high' } } : {}),
+    });
+  } finally { await app.close(); }
+});

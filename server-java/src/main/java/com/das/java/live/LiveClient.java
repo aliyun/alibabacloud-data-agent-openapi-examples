@@ -590,7 +590,7 @@ public final class LiveClient implements AutoCloseable {
      * 帧到达顺序即上游顺序；POP 回执的 RequestId 填进 acks（零帧场景唯一可查的线索）。
      * 抛出的异常不在这里吞，交给流管道归一化。
      */
-    public RecoveringPromptStream openPromptStream(String sessionId, String outboundText, List<String> acks) throws Exception {
+    public RecoveringPromptStream openPromptStream(String sessionId, String outboundText, List<String> acks, Boolean followup) throws Exception {
         String api = "PromptAgentSession";
         String promptId = java.util.UUID.randomUUID().toString();
         try {
@@ -600,6 +600,8 @@ public final class LiveClient implements AutoCloseable {
                         .jsonrpc(JSONRPC_VERSION)
                         .params(PromptAgentSessionRequest.Params.builder()
                             .sessionId(sessionId)
+                            .meta(followup == null ? null : PromptAgentSessionRequest.Meta.builder()
+                                .enableFollowupSuggestions(followup).build())
                             .prompt(List.of(PromptAgentSessionRequest.Prompt.builder()
                                 .type("text")
                                 .text(outboundText)

@@ -100,7 +100,7 @@ def test_routes_defaults_creation_mutations_and_failures(monkeypatch):
     http, pop = live_app(monkeypatch)
     assert http.get("/d/openapi/session-options").json() == {
         "agentName": "configured-agent", "model": "env-model", "approvalMode": "plan",
-        "reasoningEffort": "high", "cu": "4", "models": ["env-model", "other"], "promptTransport": "http-stream"}
+        "reasoningEffort": "high", "cu": "4", "models": ["env-model", "other"], "promptTransport": "http-stream", "followupSuggestions": True}
     body = {"modelServiceId": "selected", "approvalMode": "auto", "reasoningEffort": "none"}
     assert http.post("/d/standalone/sessions", json=body).status_code == 200
     first_params = pop.calls[-1][1]

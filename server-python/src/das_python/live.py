@@ -534,7 +534,8 @@ async def _mutate_session_result(ctx: LiveContext, session_id: str, action: str,
 
 
 async def _prompt_frames(
-    ctx: LiveContext, session_id: str, outbound_text: str, acks: list[str] | None = None
+    ctx: LiveContext, session_id: str, outbound_text: str, acks: list[str] | None = None,
+    followup: bool | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     rpc_id = _next_rpc_id()
 
@@ -542,7 +543,7 @@ async def _prompt_frames(
         return _resumed_prompt_frames(ctx, session_id, rpc_id, cursor, timeout_ms, acks)
 
     recovering = recover_prompt_frames(
-        rpc_id, _initial_prompt_frames(ctx, session_id, outbound_text, rpc_id, acks), events, session_id=session_id
+        rpc_id, _initial_prompt_frames(ctx, session_id, outbound_text, rpc_id, acks, followup), events, session_id=session_id
     )
     try:
         async for frame in recovering:
@@ -607,7 +608,8 @@ async def _resumed_prompt_frames(ctx, session_id, rpc_id, cursor, timeout_ms, ac
 
 
 async def _initial_prompt_frames(ctx: LiveContext, session_id: str, outbound_text: str,
-                                 rpc_id: str, acks: list[str] | None = None) -> AsyncGenerator[dict[str, Any], None]:
+                                 rpc_id: str, acks: list[str] | None = None,
+                                 followup: bool | None = None) -> AsyncGenerator[dict[str, Any], None]:
     """发一轮 prompt，返回**线格式帧**的异步流。
 
     三件事在这里定死（与 Node 版 live.ts 相同）：
@@ -618,7 +620,7 @@ async def _initial_prompt_frames(ctx: LiveContext, session_id: str, outbound_tex
     if acks is not None:
         acks.clear()
     header_ids: list[str] = []
-    stream = prompt_events(_sse_client(ctx, header_ids, acks), session_id, outbound_text, rpc_id, runtime_for())
+    stream = prompt_events(_sse_client(ctx, header_ids, acks), session_id, outbound_text, rpc_id, runtime_for(), followup)
     stream = await stream if hasattr(stream, "__await__") else stream
 
     unrecognized = 0

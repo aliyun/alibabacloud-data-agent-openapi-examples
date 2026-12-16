@@ -46,7 +46,7 @@ Windows 使用 `py -3 -m venv server-python/.venv` 和 `server-python\.venv\Scri
 
 准备已开通 DataWorks 的账号、具备所需权限的 RAM AccessKey，以及官方或已发布的自定义 Agent。
 
-**新增 OpenAPI 必须先开启灰度。** 使用真实后端前，请确认调用账号在目标地域已开通 `UpdateAgent`、`GetAgentSessionEvents`、`ArchiveAgentSession` 和 `DeleteAgentSession` 的对应灰度。未开通时，相关调用会报错，包括网页中的实时事件订阅、归档、取消归档和删除。灰度开通与 RAM 授权均需满足。详见[OpenAPI 调用示例](docs/OPENAPI-EXAMPLES.md)。
+使用真实接口前，请确认目标地域支持相应操作，并为调用身份授予所需的 [RAM 权限](docs/RAM-PERMISSIONS.md)。
 
 1. 将根目录 `.env.example` 复制为 `.env`。
 2. 填写 RAM 的 AccessKey ID、AccessKey Secret 和目标地域，设置 `MOCK=0`。先体验官方 Agent 时，保留默认 `dataworks_data_agent`；使用自定义 Agent 时再填已发布名称。
@@ -77,7 +77,11 @@ npm start -- node
 
 ## 网页使用
 
-新建会话自动使用默认配置，不弹框。点击侧栏左下角“会话设置”，指定 Agent、模型、审批模式、思考深度和实例算力；浏览器保存主动修改的选项，后续创建自动读取。点击“恢复环境默认值”清除当前 Agent 的选项覆盖并将 Agent 恢复为 `dataworks_data_agent`。Agent 名称失焦或点击“完成”后保存到本浏览器；模型等默认值按后端地址和 Agent 隔离。自定义 Agent 必须已创建并发布，当前凭证需要有使用权限。设置只影响后续新会话，修改 `.env` 后须重启后端。新会话输入框使用原生模型和审批模式选择器，这里的选择仅覆盖当前新会话，不改写侧栏保存的默认值。思考深度和规划（Plan）模式在侧栏设置；选择 Plan 时不显示原生审批切换，以创建时配置为准。已有会话不提供配置修改入口。
+三个后端在真实对话中默认请求推荐追问。运行时返回建议时，点击原生追问即可继续对话。建议仅供当前轮使用，刷新后不回放，也可能没有建议。
+
+使用 Node.js 后端时，在“会话设置 → 当前会话”调整模型、审批模式和思考深度。修改仅用于当前会话，刷新后重新读取运行时配置。Java 和 Python 示例仍支持创建时配置。详情见[接口与权限](docs/OPENAPI-EXAMPLES.md#接口与参数)。
+
+新建会话自动使用默认配置，不弹框。点击侧栏左下角“会话设置”，指定 Agent、模型、审批模式、思考深度和实例算力；浏览器保存主动修改的选项，后续创建自动读取。点击“恢复环境默认值”清除当前 Agent 的选项覆盖并将 Agent 恢复为 `dataworks_data_agent`。Agent 名称失焦或点击“完成”后保存到本浏览器；模型等默认值按后端地址和 Agent 隔离。自定义 Agent 必须已创建并发布，当前凭证需要有使用权限。设置只影响后续新会话，修改 `.env` 后须重启后端。新会话输入框使用原生模型和审批模式选择器，这里的选择仅覆盖当前新会话，不改写侧栏保存的默认值。思考深度和规划（Plan）模式在侧栏设置；选择 Plan 时不显示原生审批切换，以创建时配置为准。
 
 会话地址为 `/session/{sessionId}`，支持刷新恢复。改名、归档、恢复、删除和问答回复调用真实 OpenAPI；目标地域需已部署并授权相关 Action。`yolo` 不会自动回答 `ask_user_question`。
 
