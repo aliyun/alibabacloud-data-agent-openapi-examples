@@ -89,7 +89,7 @@ Node.js 的模型目录需要 `dataworks:ListAgentModels`。读取当前会话�
 | `DeleteAgentSession` | 删除会话 |
 | `GetAgentSessionEvents` | 订阅会话事件 SSE |
 | `ListAgentSessionArtifacts` | 查询会话产物列表 |
-| `GetAgentSessionArtifactMeta` | 获取指定会话产物的元信息 |
+| `GetAgentSessionArtifactMeta` | 获取指定会话产物的元信息，按需申请临时下载地址 |
 | `GetAgentSessionTokenUsage` | 查询会话 Token 用量 |
 
 表中 Action 均使用 `dataworks:` 前缀。授予权限不代表目标地域的接口发布、路由及具体功能已验收通过。

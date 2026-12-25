@@ -88,6 +88,26 @@ async function mount() {
 }
 
 describe('App new-session settings', () => {
+  it('offers artifacts for an existing session even when attachments are disabled', async () => {
+    harness.connection = { sessionId: 'existing' };
+    render(<App />);
+    await waitFor(() => expect(harness.shell).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: '上传文件' })).toBeNull();
+    const props = harness.shell.mock.calls.at(-1)![0];
+    expect(props.header.items).toContain('artifacts');
+    expect(props.artifactsProvider.listArtifacts).toBeTypeOf('function');
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const url = new URL('/api/sessions/existing/artifacts/download?path=%2Fx&redirect=1', window.location.origin).href;
+    expect(props.artifact.onClick({ url }, { sourceSessionId: 'other' })).toBe(true);
+    props.artifact.onClick({ url: 'https://unrelated.example/' }, { sourceSessionId: 'existing' });
+    expect(open).not.toHaveBeenCalled();
+    props.artifact.onClick({ url }, { sourceSessionId: 'existing' });
+    expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+    open.mockRestore();
+    fireEvent.click(screen.getByRole('button', { name: '会话设置' }));
+    expect(screen.queryByRole('button', { name: '会话产物' })).toBeNull();
+  });
+
   it('limits workbench chrome to sessions, chat, host settings and supported creation controls', async () => {
     environment.approvalMode = 'yolo';
     render(<App />);

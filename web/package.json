@@ -10,8 +10,8 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json"
   },
   "dependencies": {
-    "@qwen-code/sdk": "0.1.55",
-    "@qwen-code/web-shell": "0.30.3",
+    "@qwen-code/sdk": "0.1.61",
+    "@qwen-code/web-shell": "0.31.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },

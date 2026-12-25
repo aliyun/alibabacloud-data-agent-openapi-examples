@@ -65,6 +65,10 @@ Use Session Settings in the sidebar to save defaults for new sessions, including
 
 Cloud history is reloaded when opening a session. In LIVE mode, renaming, archiving/restoring, and deleting sessions call the corresponding OpenAPI Actions; the target region must provide and authorize them. The backend does not keep a session registry or local history journal. Some UI and usage features require additional upstream capabilities. Save important results separately.
 
+### Download session artifacts
+
+After a live session generates a file, open **Artifacts** in the chat header and select the file in the right panel. Each click requests a fresh, temporary download link. Do not share signed URLs. If a file has not synced yet, refresh the session later. See [required permissions](docs/RAM-PERMISSIONS.md). Mock mode does not provide real downloads.
+
 ## Share over a trusted LAN
 
 ```bash

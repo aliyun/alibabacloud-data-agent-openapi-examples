@@ -65,7 +65,7 @@ node scripts/e2e/browser-attachments.mjs --base-url http://localhost:3000 --regi
 验证双进程分流、完成首轮后重启代理并以原 sessionId 续问：
 
 ```bash
-node scripts/e2e/managed.mjs --language node --region cn-shanghai-finance-1 --mode yolo --reasoning-effort none
+node scripts/e2e/managed.mjs --language node --region cn-beijing --mode yolo --reasoning-effort none
 ```
 
 `--language` 可改为 `python` 或 `java`，后者须先构建。受管脚本只停止自己启动的进程，不接管已占用端口。完整检查包括创建、Prompt 自身终态、独立 Events 回答、历史、游标续接和上下文、空闲取消、改名、归档/恢复及删除。成功才删除测试会话，失败保留 sessionId；`managed.mjs` 无论成功失败都会清理自己的代理进程。
@@ -73,7 +73,7 @@ node scripts/e2e/managed.mjs --language node --region cn-shanghai-finance-1 --mo
 需要空闲复测并保留失败进程时，使用 Node 专用入口：
 
 ```bash
-node scripts/e2e/soak.mjs --region cn-shanghai-finance-1 --idle-seconds 0,15,45,75
+node scripts/e2e/soak.mjs --region cn-beijing --idle-seconds 0,15,45,75
 ```
 
 首次失败即停止后续写入，保留会话、PID、base URL、流进度及连接元数据；不再 Prompt、Cancel、Delete 或重启。报告放在私有临时目录，不记录凭证、业务正文、请求 query 或任意原始异常。取证后核对 PID/启动命令再停止，不按端口清理。成功时自动清理自有资源。
@@ -82,7 +82,7 @@ node scripts/e2e/soak.mjs --region cn-shanghai-finance-1 --idle-seconds 0,15,45,
 
 ## 文件变更与远端目录
 
-Web Shell 使用官方 `@qwen-code/web-shell@0.30.3`，已包含上游 [#15070](https://github.com/QwenLM/qwen-code/pull/15070) 的无工作区 diff 展示修复。修改依赖声明后应执行 `npm ci` 并重启本地前端，避免仍加载旧安装产物或 Vite 缓存。
+Web Shell 使用官方 `@qwen-code/web-shell@0.31.1`，已包含上游 [#15070](https://github.com/QwenLM/qwen-code/pull/15070) 的无工作区 diff 展示修复。修改依赖声明后应执行 `npm ci` 并重启本地前端，避免仍加载旧安装产物或 Vite 缓存。
 
 验证后端同源托管的生产页面时，使用 `VITE_API_BASE= npm run build`，防止本地 `.env` 中的开发 API 地址被写入构建产物。
 

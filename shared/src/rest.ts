@@ -82,8 +82,7 @@ export interface CreateSessionResult {
 /**
  * `GET /api/sessions/:id/usage`
  *
- * 这是唯一可靠的度量接口（约 0.3s 返回）。运行态问不出来、artifacts 恒空，
- * 想知道"这一轮到底烧了多少 token"只能靠它。
+ * 通过 GetAgentSessionTokenUsage 查询会话的 Token 用量。
  */
 export interface UsageResult {
   promptTokens: number | undefined;
@@ -99,8 +98,7 @@ export interface UsageResult {
 /**
  * `GET /api/sessions/:id/artifacts`
  *
- * 原样返回上游结果，**不做任何兜底填充**：实测两个 artifact 接口恒返回空数组，
- * 用假数据把它填上等于掩盖这条约束。空结果由前端渲染成明确的说明。
+ * 返回当前会话的产物元数据。下载地址在用户选择文件后单独申请。
  */
 export interface ArtifactsResult {
   artifacts: unknown[];

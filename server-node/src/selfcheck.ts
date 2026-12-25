@@ -265,7 +265,7 @@ async function stepTokenUsage(
   return done('token-usage', api, started, true, r.requestId, undefined,
     `约 ${r.elapsedMs}ms 返回：TotalTokens=${r.totalTokens ?? '?'}，PromptTokens=${r.promptTokens ?? '?'}，` +
     `CompletionTokens=${r.completionTokens ?? '?'}，CachedTokens=${r.cachedTokens ?? '?'}。` +
-    '这是**唯一可靠**的度量接口（运行态问不出来、artifacts 恒空）。' + tokenNote);
+    '已查询当前会话的 Token 用量。' + tokenNote);
 }
 
 // ---------------------------------------------------------------------------

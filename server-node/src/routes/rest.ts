@@ -22,6 +22,8 @@ import type { AppConfig } from '../config.js';
 import { sessionOptions } from '../session-options.js';
 import {
   liveArtifacts,
+  liveArtifactContent,
+  liveArtifactDownload,
   liveCancel,
   liveCreateSession,
   liveHistory,
@@ -257,9 +259,31 @@ export async function registerRestRoutes(
   });
 
   /**
-   * artifacts。**原样返回空数组，不做兜底填充**：实测恒空，填假数据等于掩盖约束。
+   * 产物列表仅读取元数据，下载地址按需刷新。
+   * MOCK 仍返回空列表，不伪造真实文件。
    */
+  app.get<{ Params: { id: string }; Querystring: { path: string; redirect?: string } }>('/api/sessions/:id/artifacts/download', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!live) return send(reply, { ok: false, error: apiError('rpc_error', 'MOCK 模式没有可读取的真实产物') });
+    if (typeof request.query.path !== 'string' || !request.query.path.trim()) return send(reply, { ok: false, error: apiError('rpc_error', '产物路径不能为空') });
+    const result = await liveArtifactDownload(live, request.params.id, request.query.path);
+    if (request.query.redirect !== '1' || !result.ok) return send(reply, result);
+    const url = result.result.downloadUrl;
+    if (!/^https:\/\/[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com\//.test(url) || /[\r\n]/.test(url)) {
+      return reply.code(502).send();
+    }
+    return reply.header('Referrer-Policy', 'no-referrer').redirect(url, 302);
+  });
+
+  app.get<{ Params: { id: string }; Querystring: { path: string } }>('/api/sessions/:id/artifacts/content', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (!live) return send(reply, { ok: false, error: apiError('rpc_error', 'MOCK 模式没有可读取的真实产物') });
+    if (typeof request.query.path !== 'string' || !request.query.path.trim()) return send(reply, { ok: false, error: apiError('rpc_error', '产物路径不能为空') });
+    return send(reply, await liveArtifactContent(live, request.params.id, request.query.path));
+  });
+
   app.get<{ Params: { id: string } }>('/api/sessions/:id/artifacts', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
     if (live) return send(reply, await liveArtifacts(live, request.params.id));
 
     if (!findScenario(request.params.id)) {

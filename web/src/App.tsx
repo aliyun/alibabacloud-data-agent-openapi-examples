@@ -1,3 +1,4 @@
+import { createSessionArtifacts } from './session-artifacts';
 import { TurnOptions } from './turn-options';
 import { RuntimeSettings } from './runtime-controls';
 import { useCallback, useEffect, useState, useContext, useRef, type ComponentProps, type ReactNode } from 'react';
@@ -159,6 +160,7 @@ function SessionWebShell(props: ComponentProps<typeof WebShell>) {
   const settings = useContext(SessionSettingsContext);
   const { sessionId } = useConnection();
   const actions = useActions();
+  const [artifacts] = useState(() => createSessionArtifacts(API_BASE));
   const composer = useRef<WebShellComposerApi>(null);
   const picker = useRef<HTMLInputElement>(null);
   const pending = useRef<{ sessionId?: string; abort: AbortController }>();
@@ -235,6 +237,23 @@ function SessionWebShell(props: ComponentProps<typeof WebShell>) {
     : ['model', ...(settings?.configured?.approvalMode === 'plan' ? [] : ['approvalMode'] as const)];
   return <div style={{ height: '100%' }} onDragOverCapture={captureFileDrop} onDropCapture={captureFileDrop}>
     <WebShell {...props} composerRef={composer}
+      artifactsProvider={artifacts}
+      artifact={{
+        resolveMeta: () => ({ badge: '下载' }),
+        onClick: (item, context) => {
+          // Standalone sessions have no workspace for the default file detail tab.
+          if (sessionId && context.sourceSessionId === sessionId && item.url &&
+              item.url.startsWith(new URL(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/artifacts/download?`, window.location.origin).href)) {
+            window.open(item.url, '_blank', 'noopener,noreferrer');
+          }
+          return true;
+        },
+      }}
+      header={{ items: ['title', 'artifacts', 'rightPanel'] }}
+      onAssistantTurnSettled={event => {
+        artifacts.refresh(event.sessionId);
+        props.onAssistantTurnSettled?.(event);
+      }}
       renderComposerToolbarStart={maxBytes ? ({ disabled }) => (
         <span data-workbench-upload>
           <button type="button" aria-label="上传文件" title="上传文件" disabled={disabled || uploading}

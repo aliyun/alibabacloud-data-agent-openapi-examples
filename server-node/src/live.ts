@@ -480,29 +480,52 @@ export async function liveUsage(ctx: LiveContext, sessionId: string): Promise<Ap
   }
 }
 
-/**
- * artifacts。**原样返回，不做兜底填充**：实测两个 artifact 接口恒返回空数组。
- * 用假数据把它填上等于掩盖这条约束，用户会以为"产物功能坏了"而不是"接口就没实现"。
- */
+/** 清单只保留元数据，临时下载地址按次签发。 */
 export async function liveArtifacts(ctx: LiveContext, sessionId: string): Promise<ApiResult<ArtifactsResult>> {
   const api = 'ListAgentSessionArtifacts';
   const started = Date.now();
   try {
-    const resp = await ctx.client.listAgentSessionArtifactsWithOptions(
-      new ListAgentSessionArtifactsRequest({
-        id: nextRpcId(),
-        jsonrpc: JSONRPC_VERSION,
-        params: new ListAgentSessionArtifactsRequestParams({ sessionId }),
-      }),
-      runtimeFor(),
-    );
-    const body = readNonStreamBody(resp);
-    if (!body.result) return { ok: false, error: missingResultError(api, body) };
-    const artifacts = Array.isArray(body.result.artifacts) ? body.result.artifacts : [];
+    const artifacts: unknown[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const resp = await callOpenApi(ctx.client, api, { SessionId: sessionId, MaxResults: 1000, ...(cursor ? { NextToken: cursor } : {}) });
+      const body = readNonStreamBody(resp);
+      if (!body.result || !Array.isArray(body.result.artifacts)) return { ok: false, error: missingResultError(api, body) };
+      for (const item of body.result.artifacts) {
+        const { artifactName, artifactPath, artifactType, artifactId, fileSize } = item;
+        artifacts.push({ artifactName, artifactPath, artifactType, artifactId, fileSize });
+      }
+      if (body.result.nextToken != null && typeof body.result.nextToken !== 'string') throw new Error('Invalid artifact list cursor');
+      cursor = typeof body.result.nextToken === 'string' && body.result.nextToken ? body.result.nextToken : undefined;
+      if (artifacts.length > 1000 || seen.size >= 1000 || cursor && seen.has(cursor)) throw new Error('Artifact list pagination limit exceeded');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
     return { ok: true, result: { artifacts, elapsedMs: Date.now() - started } };
-  } catch (err) {
-    return { ok: false, error: toApiError(err, api) };
-  }
+  } catch (err) { return { ok: false, error: toApiError(err, api) }; }
+}
+
+export async function liveArtifactDownload(ctx: LiveContext, sessionId: string, artifactPath: string):
+  Promise<ApiResult<{ downloadUrl: string; downloadUrlExpireTime?: string }>> {
+  const api = 'GetAgentSessionArtifactMeta';
+  try {
+    const resp = await callOpenApi(ctx.client, api, {
+      SessionId: sessionId, ArtifactPath: artifactPath, IncludeContent: false, IncludeDownloadUrl: true,
+    });
+    const { downloadUrl, downloadUrlExpireTime } = readNonStreamBody(resp).result ?? {};
+    if (typeof downloadUrl !== 'string' || !downloadUrl.startsWith('https://')) throw new Error('产物未返回有效下载地址');
+    return { ok: true, result: { downloadUrl, ...(typeof downloadUrlExpireTime === 'string' ? { downloadUrlExpireTime } : {}) } };
+  } catch (err) { return { ok: false, error: toApiError(err, api) }; }
+}
+
+export async function liveArtifactContent(ctx: LiveContext, sessionId: string, artifactPath: string): Promise<ApiResult<{ content: string }>> {
+  const api = 'GetAgentSessionArtifactMeta';
+  try {
+    const resp = await callOpenApi(ctx.client, api, { SessionId: sessionId, ArtifactPath: artifactPath, IncludeContent: true, IncludeDownloadUrl: false });
+    const body = readNonStreamBody(resp);
+    if (typeof body.result?.artifactContent !== 'string') return { ok: false, error: missingResultError(api, body) };
+    return { ok: true, result: { content: body.result.artifactContent } };
+  } catch (err) { return { ok: false, error: toApiError(err, api) }; }
 }
 
 /**

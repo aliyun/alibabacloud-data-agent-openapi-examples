@@ -13,7 +13,6 @@ import com.aliyun.sdk.service.dataworks_public20240518.models.DeleteAgentSession
 import com.aliyun.sdk.service.dataworks_public20240518.models.GetAgentSessionTokenUsageRequest;
 import com.aliyun.sdk.service.dataworks_public20240518.models.GetAgentSessionTokenUsageResponse;
 import com.aliyun.sdk.service.dataworks_public20240518.models.ListAgentSessionArtifactsRequest;
-import com.aliyun.sdk.service.dataworks_public20240518.models.ListAgentSessionArtifactsResponse;
 import com.aliyun.sdk.service.dataworks_public20240518.models.ListAgentSessionsRequest;
 import com.aliyun.sdk.service.dataworks_public20240518.models.ListAgentsRequest;
 import com.aliyun.sdk.service.dataworks_public20240518.models.ListAgentsResponse;
@@ -426,41 +425,59 @@ public final class LiveClient implements AutoCloseable {
         }
     }
 
-    /** artifacts：**原样返回，不做兜底填充**：实测两个 artifact 接口恒返回空数组。 */
+    /** 列表只返回元数据，下载链接在用户请求文件时单独签发。 */
     public Map<String, Object> artifacts(String sessionId) throws Exception {
-        String api = "ListAgentSessionArtifacts";
         long started = System.currentTimeMillis();
-        try {
-            ListAgentSessionArtifactsResponse resp = join(rest.listAgentSessionArtifacts(
-                ListAgentSessionArtifactsRequest.builder()
-                    .id(nextRpcId())
-                    .jsonrpc(JSONRPC_VERSION)
-                    .params(ListAgentSessionArtifactsRequest.Params.builder()
-                        .sessionId(sessionId)
-                        .build())
-                    .build()));
-            var body = resp.getBody();
-            var rpc = body == null ? null : body.getJsonRpcResponse();
-            var result = rpc == null ? null : rpc.getResult();
-            if (result == null) {
-                throw new DasApiException(Normalize.missingResultError(api, resp.getStatusCode(), responseRequestId(body == null ? null : body.getRequestId(), resp.getHeaders())));
-            }
-            List<Object> artifacts = new ArrayList<>();
-            if (result.getArtifacts() != null) {
-                // 实测恒空；有内容时按声明字段转出（SDK cast 丢弃未声明键的限制与非流式一脉相承）。
-                for (var item : result.getArtifacts()) {
-                    artifacts.add(MAPPER.convertValue(item, Map.class));
-                }
-            }
-            Map<String, Object> out = new LinkedHashMap<>();
-            out.put("artifacts", artifacts);
-            out.put("elapsedMs", System.currentTimeMillis() - started);
-            return out;
-        } catch (DasApiException e) {
-            throw e;
-        } catch (Exception e) {
-            throw toDas(e, api);
+        List<Object> items = new ArrayList<>();
+        String cursor = null;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        do {
+            var params = ListAgentSessionArtifactsRequest.Params.builder().sessionId(sessionId).maxResults(1000);
+            if (cursor != null) params.nextToken(cursor);
+            var result = callResponse("ListAgentSessionArtifacts", pop.callRequest("ListAgentSessionArtifacts",
+                ListAgentSessionArtifactsRequest.builder().id(nextRpcId()).jsonrpc(JSONRPC_VERSION).params(params.build()).build()));
+            Object values = result.get("Artifacts");
+            if (!(values instanceof List<?> list)) throw new IllegalStateException("Invalid artifact list response");
+            for (Object value : list) items.add(artifactFields(value));
+            if (result.get("NextToken") != null && !(result.get("NextToken") instanceof String)) throw new IllegalStateException("Invalid artifact list cursor");
+            cursor = result.get("NextToken") instanceof String value && !value.isBlank() ? value : null;
+            if (items.size() > 1000 || seen.size() >= 1000 || cursor != null && !seen.add(cursor)) throw new IllegalStateException("Artifact list pagination limit exceeded");
+        } while (cursor != null);
+        return Map.of("artifacts", items, "elapsedMs", System.currentTimeMillis() - started);
+    }
+
+    public Map<String, Object> artifactContent(String sessionId, String artifactPath) throws Exception {
+        var result = artifactMeta(sessionId, artifactPath, false);
+        if (!(result.get("ArtifactContent") instanceof String content)) throw new IllegalStateException("Invalid artifact content response");
+        return Map.of("content", content);
+    }
+
+    public Map<String, Object> artifactDownload(String sessionId, String artifactPath) throws Exception {
+        var result = artifactMeta(sessionId, artifactPath, true);
+        if (!(result.get("DownloadUrl") instanceof String url) || !url.startsWith("https://")) {
+            throw new IllegalStateException("产物未返回有效下载地址");
         }
+        Map<String, Object> download = new LinkedHashMap<>();
+        download.put("downloadUrl", url);
+        if (result.get("DownloadUrlExpireTime") instanceof String expiry) download.put("downloadUrlExpireTime", expiry);
+        return download;
+    }
+
+    private Map<String, Object> artifactMeta(String sessionId, String path, boolean download) throws Exception {
+        return callPop("GetAgentSessionArtifactMeta", Map.of("SessionId", sessionId, "ArtifactPath", path,
+            "IncludeContent", !download, "IncludeDownloadUrl", download));
+    }
+
+    private static Object artifactFields(Object value) {
+        if (!(value instanceof Map<?, ?> map)) return value;
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (var entry : map.entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            if (List.of("ArtifactName", "ArtifactPath", "ArtifactId", "ArtifactType", "FileSize").contains(key)) {
+                result.put(Character.toLowerCase(key.charAt(0)) + key.substring(1), entry.getValue());
+            }
+        }
+        return result;
     }
 
     /**

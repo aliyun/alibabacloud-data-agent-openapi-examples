@@ -261,11 +261,42 @@ public class RestApiController {
         return send(ok(result));
     }
 
+    private static ResponseEntity<Map<String, Object>> artifactResponse(Map<String, Object> body) {
+        return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore()).body(body);
+    }
+
+    @GetMapping("/api/sessions/{id}/artifacts/content")
+    public ResponseEntity<Map<String, Object>> artifactContent(@PathVariable("id") String sessionId,
+        @RequestParam("path") String path) throws Exception {
+        if (live == null) return send(err(ApiError.apiError("rpc_error", "MOCK 模式没有可读取的真实产物")));
+        if (path.isBlank()) return send(err(ApiError.apiError("rpc_error", "产物路径不能为空")));
+        try { return artifactResponse(ok(live.artifactContent(sessionId, path))); }
+        catch (Exception exc) { return send(liveError(exc, "GetAgentSessionArtifactMeta")); }
+    }
+
+    @GetMapping("/api/sessions/{id}/artifacts/download")
+    public ResponseEntity<Map<String, Object>> artifactDownload(@PathVariable("id") String sessionId,
+        @RequestParam("path") String path, @RequestParam(value = "redirect", defaultValue = "") String redirect) throws Exception {
+        if (live == null) return send(err(ApiError.apiError("rpc_error", "MOCK 模式没有可读取的真实产物")));
+        if (path.isBlank()) return send(err(ApiError.apiError("rpc_error", "产物路径不能为空")));
+        try {
+            var result = live.artifactDownload(sessionId, path);
+            if (!"1".equals(redirect)) return artifactResponse(ok(result));
+            String url = (String) result.get("downloadUrl");
+            if (!url.matches("https://[a-z0-9-]+[.]oss-[a-z0-9-]+[.]aliyuncs[.]com/.*")) {
+                return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+            }
+            return ResponseEntity.status(HttpStatus.FOUND).cacheControl(org.springframework.http.CacheControl.noStore())
+                .header("Referrer-Policy", "no-referrer").header("Location", url).build();
+        }
+        catch (Exception exc) { return send(liveError(exc, "GetAgentSessionArtifactMeta")); }
+    }
+
     @GetMapping("/api/sessions/{id}/artifacts")
     public ResponseEntity<Map<String, Object>> artifacts(@PathVariable("id") String sessionId) throws Exception {
         if (live != null) {
             try {
-                return send(ok(live.artifacts(sessionId)));
+                return artifactResponse(ok(live.artifacts(sessionId)));
             } catch (Exception exc) {
                 return send(liveError(exc, "ListAgentSessionArtifacts"));
             }

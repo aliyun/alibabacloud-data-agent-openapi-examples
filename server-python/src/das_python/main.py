@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from . import mock_fixtures as mf
 from .config import AppConfig, describe_config, load_config
@@ -31,6 +32,8 @@ from .live import (
 )
 from .live import (
     _artifacts_result as live_artifacts_result,
+    _artifact_download_result as live_artifact_download_result,
+    _artifact_content_result as live_artifact_content_result,
 )
 from .live import (
     _cancel_result as live_cancel_result,
@@ -257,12 +260,47 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             )
         )
 
+    def artifact_response(body: dict) -> JSONResponse:
+        response = send(body)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/sessions/{session_id}/artifacts/content")
+    async def artifact_content(session_id: str, path: str) -> JSONResponse:
+        if not live:
+            return send(err(api_error("rpc_error", "MOCK 模式没有可读取的真实产物")))
+        if not path.strip():
+            return send(err(api_error("rpc_error", "产物路径不能为空")))
+        try:
+            return artifact_response(ok(await live_artifact_content_result(live, session_id, path)))
+        except Exception as exc:
+            return send(live_error(exc, "GetAgentSessionArtifactMeta"))
+
+    @app.get("/api/sessions/{session_id}/artifacts/download")
+    async def artifact_download(session_id: str, path: str, redirect: str = "") -> Response:
+        if not live:
+            return send(err(api_error("rpc_error", "MOCK 模式没有可读取的真实产物")))
+        if not path.strip():
+            return send(err(api_error("rpc_error", "产物路径不能为空")))
+        try:
+            result = await live_artifact_download_result(live, session_id, path)
+            if redirect != "1":
+                return artifact_response(ok(result))
+            url = result["downloadUrl"]
+            if not re.fullmatch(r"https://[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com/[^\r\n]*", url):
+                return Response(status_code=502)
+            return Response(status_code=302, headers={
+                "Location": url, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+            })
+        except Exception as exc:
+            return send(live_error(exc, "GetAgentSessionArtifactMeta"))
+
     @app.get("/api/sessions/{session_id}/artifacts")
     async def artifacts(session_id: str) -> JSONResponse:
         started_ms = int(time.time() * 1000)
         if live:
             try:
-                return send(ok(await live_artifacts_result(live, session_id)))
+                return artifact_response(ok(await live_artifacts_result(live, session_id)))
             except Exception as exc:  # noqa: BLE001
                 return send(live_error(exc, "ListAgentSessionArtifacts"))
         if not mf.find_scenario(session_id):

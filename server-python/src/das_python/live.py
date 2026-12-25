@@ -288,18 +288,47 @@ async def _usage_result(ctx: LiveContext, session_id: str) -> dict[str, Any]:
 
 async def _artifacts_result(ctx: LiveContext, session_id: str) -> dict[str, Any]:
     started_ms = int(time.time() * 1000)
-    resp = await ctx.client.list_agent_session_artifacts_with_options_async(
-        sdk_models.ListAgentSessionArtifactsRequest(
-            id=_next_rpc_id(), jsonrpc=JSONRPC_VERSION, params=sdk_models.ListAgentSessionArtifactsRequestParams(session_id=session_id)
-        ),
-        runtime_for(),
-    )
-    body = read_non_stream_body(resp)
-    if body["result"] is None:
-        raise missing_result_error("ListAgentSessionArtifacts", body)
-    artifacts = body["result"].get("artifacts")
-    # **原样返回，不做兜底填充**：实测两个 artifact 接口恒返回空数组。
-    return {"artifacts": artifacts if isinstance(artifacts, list) else [], "elapsedMs": int(time.time() * 1000) - started_ms}
+    artifacts: list[Any] = []
+    cursor = None
+    seen: set[str] = set()
+    for _ in range(1001):
+        params = {"SessionId": session_id, "MaxResults": 1000}
+        if cursor:
+            params["NextToken"] = cursor
+        result = (await rpc(ctx, "ListAgentSessionArtifacts", params))["result"]
+        if not isinstance(result.get("artifacts"), list):
+            raise ValueError("Invalid artifact list response")
+        for item in result["artifacts"]:
+            artifacts.append({key: item[key] for key in ("artifactName", "artifactPath", "artifactType", "artifactId", "fileSize") if key in item})
+        cursor = result.get("nextToken") or None
+        if len(artifacts) > 1000 or cursor is not None and (not isinstance(cursor, str) or cursor in seen):
+            raise ValueError("Artifact list pagination limit exceeded")
+        if not cursor:
+            return {"artifacts": artifacts, "elapsedMs": int(time.time() * 1000) - started_ms}
+        seen.add(cursor)
+    raise ValueError("Artifact list pagination limit exceeded")
+
+
+async def _artifact_download_result(ctx: LiveContext, session_id: str, path: str) -> dict[str, Any]:
+    result = (await rpc(ctx, "GetAgentSessionArtifactMeta", {
+        "SessionId": session_id, "ArtifactPath": path, "IncludeContent": False, "IncludeDownloadUrl": True,
+    }))["result"]
+    url = result.get("downloadUrl")
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise ValueError("产物未返回有效下载地址")
+    download = {"downloadUrl": url}
+    if isinstance(result.get("downloadUrlExpireTime"), str):
+        download["downloadUrlExpireTime"] = result["downloadUrlExpireTime"]
+    return download
+
+
+async def _artifact_content_result(ctx: LiveContext, session_id: str, path: str) -> dict[str, Any]:
+    result = (await rpc(ctx, "GetAgentSessionArtifactMeta", {
+        "SessionId": session_id, "ArtifactPath": path, "IncludeContent": True, "IncludeDownloadUrl": False,
+    }))["result"]
+    if not isinstance(result.get("artifactContent"), str):
+        raise ValueError("Invalid artifact content response")
+    return {"content": result["artifactContent"]}
 
 
 async def _cancel_result(ctx: LiveContext, session_id: str) -> dict[str, Any]:
